@@ -1,0 +1,164 @@
+package order
+
+import (
+	"cmp"
+	"context"
+	"database/sql"
+	"fmt"
+	"math"
+	"slices"
+
+	"github.com/MohanRaj-1/go-order-management/internal/customer"
+	"github.com/MohanRaj-1/go-order-management/internal/database"
+	"github.com/MohanRaj-1/go-order-management/internal/inventory"
+	"github.com/MohanRaj-1/go-order-management/internal/product"
+)
+
+type Service struct {
+	transactionManager *database.TransactionManager
+}
+
+func NewService(
+	transactionManager *database.TransactionManager,
+) *Service {
+	return &Service{
+		transactionManager: transactionManager,
+	}
+}
+
+func (s *Service) CreateOrder(
+	ctx context.Context,
+	customerID int64,
+	items []OrderItemInput,
+) (*Order, error) {
+
+	if err := validateCustomerID(customerID); err != nil {
+		return nil, err
+	}
+
+	normalizedItems, err := normalizeItems(items)
+	if err != nil {
+		return nil, err
+	}
+
+	var createdOrder *Order
+	if err := s.transactionManager.WithinTransaction(
+		ctx,
+		func(tx *sql.Tx) error {
+			customerRepository := customer.NewPostgresRepository(tx)
+			productRepository := product.NewPostgresRepository(tx)
+
+			if _, err := customerRepository.GetByID(ctx, customerID); err != nil {
+				return fmt.Errorf(
+					"validate customer ID %d: %w",
+					customerID,
+					err,
+				)
+			}
+
+			orderItems := make([]OrderItem, 0, len(normalizedItems))
+			for _, item := range normalizedItems {
+				productRecord, err := productRepository.GetByID(ctx, item.ProductID)
+				if err != nil {
+					return fmt.Errorf("get product ID %d: %w", item.ProductID, err)
+				}
+				if productRecord.Status != product.ProductStatusActive {
+					return fmt.Errorf("product ID %d: %w", item.ProductID, ErrInactiveProduct)
+				}
+
+				orderItems = append(orderItems, OrderItem{
+					ProductID: item.ProductID,
+					Quantity:  item.Quantity,
+					UnitPrice: productRecord.Price,
+				})
+			}
+
+			var totalAmount int64
+			for _, item := range orderItems {
+				quantity := int64(item.Quantity)
+				if item.UnitPrice > math.MaxInt64/quantity {
+					return fmt.Errorf("line total for product ID %d: %w", item.ProductID, ErrTotalAmountOverflow)
+				}
+				lineTotal := item.UnitPrice * quantity
+				if lineTotal > math.MaxInt64-totalAmount {
+					return fmt.Errorf("adding product ID %d to order total: %w", item.ProductID, ErrTotalAmountOverflow)
+				}
+				totalAmount += lineTotal
+			}
+
+			inventoryRepository := inventory.NewPostgresRepository(tx)
+			inventoryItems := sortItemsByProductID(orderItems)
+			for _, item := range inventoryItems {
+				if err := inventoryRepository.Reserve(ctx, item.ProductID, item.Quantity); err != nil {
+					return fmt.Errorf("reserve inventory for product ID %d: %w", item.ProductID, err)
+				}
+			}
+
+			orderRepository := NewPostgresRepository(tx)
+			createdOrder = &Order{
+				CustomerID:  customerID,
+				Status:      OrderStatusPending,
+				TotalAmount: totalAmount,
+				Items:       orderItems,
+			}
+			if err := orderRepository.Create(ctx, createdOrder); err != nil {
+				return fmt.Errorf("persist order: %w", err)
+			}
+
+			return nil
+		},
+	); err != nil {
+		return nil, fmt.Errorf("create order: %w", err)
+	}
+
+	return createdOrder, nil
+}
+
+func (s *Service) UpdateOrderStatus(
+	ctx context.Context,
+	orderID int64,
+	nextStatus OrderStatus,
+) error {
+	if err := validateOrderID(orderID); err != nil {
+		return err
+	}
+
+	if err := s.transactionManager.WithinTransaction(ctx, func(tx *sql.Tx) error {
+		orderRepository := NewPostgresRepository(tx)
+		currentOrder, err := orderRepository.GetByIDForUpdate(ctx, orderID)
+		if err != nil {
+			return fmt.Errorf("load order ID %d for update: %w", orderID, err)
+		}
+
+		if err := validateStatusTransition(currentOrder.Status, nextStatus); err != nil {
+			return fmt.Errorf("validate status transition for order ID %d: %w", orderID, err)
+		}
+
+		if nextStatus == OrderStatusCancelled {
+			inventoryRepository := inventory.NewPostgresRepository(tx)
+			inventoryItems := sortItemsByProductID(currentOrder.Items)
+			for _, item := range inventoryItems {
+				if err := inventoryRepository.Release(ctx, item.ProductID, item.Quantity); err != nil {
+					return fmt.Errorf("release inventory for product ID %d: %w", item.ProductID, err)
+				}
+			}
+		}
+
+		if err := orderRepository.UpdateStatus(ctx, orderID, nextStatus); err != nil {
+			return fmt.Errorf("persist status %s for order ID %d: %w", nextStatus, orderID, err)
+		}
+		return nil
+	}); err != nil {
+		return fmt.Errorf("update status for order ID %d: %w", orderID, err)
+	}
+	return nil
+}
+
+// sortItemsByProductID returns a sorted copy for acquiring inventory locks.
+func sortItemsByProductID(items []OrderItem) []OrderItem {
+	sorted := slices.Clone(items)
+	slices.SortStableFunc(sorted, func(a, b OrderItem) int {
+		return cmp.Compare(a.ProductID, b.ProductID)
+	})
+	return sorted
+}
