@@ -157,7 +157,7 @@ func TestRouterHealth(t *testing.T) {
 
 	customerHandler := httpapi.NewCustomerHandler(&stubCustomerService{})
 	productHandler := httpapi.NewProductHandler(&stubProductService{})
-	mux := newRouter(customerHandler, productHandler, httpapi.NewInventoryHandler(nil))
+	mux := newRouter(customerHandler, productHandler, httpapi.NewInventoryHandler(nil), httpapi.NewOrderHandler(nil))
 
 	mux.ServeHTTP(rec, req)
 
@@ -176,12 +176,29 @@ func TestRouterNotFound(t *testing.T) {
 
 	customerHandler := httpapi.NewCustomerHandler(&stubCustomerService{})
 	productHandler := httpapi.NewProductHandler(&stubProductService{})
-	mux := newRouter(customerHandler, productHandler, httpapi.NewInventoryHandler(nil))
+	mux := newRouter(customerHandler, productHandler, httpapi.NewInventoryHandler(nil), httpapi.NewOrderHandler(nil))
 
 	mux.ServeHTTP(rec, req)
 
 	if rec.Code != http.StatusNotFound {
 		t.Errorf("expected status %d, got %d", http.StatusNotFound, rec.Code)
+	}
+}
+
+func TestRouterOrderRoute(t *testing.T) {
+	customerHandler := httpapi.NewCustomerHandler(&stubCustomerService{})
+	productHandler := httpapi.NewProductHandler(&stubProductService{})
+	inventoryHandler := httpapi.NewInventoryHandler(nil)
+	orderHandler := httpapi.NewOrderHandler(nil)
+
+	mux := newRouter(customerHandler, productHandler, inventoryHandler, orderHandler)
+	req := httptest.NewRequest(http.MethodGet, "/orders/invalid", nil)
+	rec := httptest.NewRecorder()
+
+	mux.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want %d", rec.Code, http.StatusBadRequest)
 	}
 }
 
@@ -202,7 +219,7 @@ func TestRouterCreateCustomer(t *testing.T) {
 
 	customerHandler := httpapi.NewCustomerHandler(service)
 	productHandler := httpapi.NewProductHandler(&stubProductService{})
-	mux := newRouter(customerHandler, productHandler, httpapi.NewInventoryHandler(nil))
+	mux := newRouter(customerHandler, productHandler, httpapi.NewInventoryHandler(nil), httpapi.NewOrderHandler(nil))
 
 	body := `{"name":"John Doe","email":"john@example.com"}`
 	req := httptest.NewRequest(
@@ -261,7 +278,7 @@ func TestRouterGetCustomerByID(t *testing.T) {
 
 	customerHandler := httpapi.NewCustomerHandler(service)
 	productHandler := httpapi.NewProductHandler(&stubProductService{})
-	mux := newRouter(customerHandler, productHandler, httpapi.NewInventoryHandler(nil))
+	mux := newRouter(customerHandler, productHandler, httpapi.NewInventoryHandler(nil), httpapi.NewOrderHandler(nil))
 
 	req := httptest.NewRequest(
 		http.MethodGet,
@@ -318,7 +335,7 @@ func TestRouterCreateProduct(t *testing.T) {
 	service := &stubProductService{createdProduct: created}
 	customerHandler := httpapi.NewCustomerHandler(&stubCustomerService{})
 	productHandler := httpapi.NewProductHandler(service)
-	mux := newRouter(customerHandler, productHandler, httpapi.NewInventoryHandler(nil))
+	mux := newRouter(customerHandler, productHandler, httpapi.NewInventoryHandler(nil), httpapi.NewOrderHandler(nil))
 
 	body := `{"sku":"LAPTOP-001","name":"Laptop","description":"Development laptop","price":7500000}`
 	req := httptest.NewRequest(http.MethodPost, "/products", strings.NewReader(body))
@@ -379,7 +396,7 @@ func TestRouterGetProductByID(t *testing.T) {
 	}
 	customerHandler := httpapi.NewCustomerHandler(&stubCustomerService{})
 	productHandler := httpapi.NewProductHandler(service)
-	mux := newRouter(customerHandler, productHandler, httpapi.NewInventoryHandler(nil))
+	mux := newRouter(customerHandler, productHandler, httpapi.NewInventoryHandler(nil), httpapi.NewOrderHandler(nil))
 
 	req := httptest.NewRequest(http.MethodGet, "/products/101", nil)
 
@@ -438,7 +455,7 @@ func TestRouterGetInventory(t *testing.T) {
 	productHandler := httpapi.NewProductHandler(&stubProductService{})
 	inventoryHandler := httpapi.NewInventoryHandler(service)
 
-	mux := newRouter(customerHandler, productHandler, inventoryHandler)
+	mux := newRouter(customerHandler, productHandler, inventoryHandler, httpapi.NewOrderHandler(nil))
 
 	req := httptest.NewRequest(
 		http.MethodGet,
@@ -498,7 +515,7 @@ func TestRouterAdjustPhysicalQuantity(t *testing.T) {
 	productHandler := httpapi.NewProductHandler(&stubProductService{})
 	inventoryHandler := httpapi.NewInventoryHandler(service)
 
-	mux := newRouter(customerHandler, productHandler, inventoryHandler)
+	mux := newRouter(customerHandler, productHandler, inventoryHandler, httpapi.NewOrderHandler(nil))
 
 	body := `{"delta":20}`
 	req := httptest.NewRequest(
@@ -544,7 +561,7 @@ func TestRouterReserveStock(t *testing.T) {
 	productHandler := httpapi.NewProductHandler(&stubProductService{})
 	inventoryHandler := httpapi.NewInventoryHandler(service)
 
-	mux := newRouter(customerHandler, productHandler, inventoryHandler)
+	mux := newRouter(customerHandler, productHandler, inventoryHandler, httpapi.NewOrderHandler(nil))
 
 	body := `{"quantity":5}`
 	req := httptest.NewRequest(
@@ -590,7 +607,7 @@ func TestRouterReleaseStock(t *testing.T) {
 	productHandler := httpapi.NewProductHandler(&stubProductService{})
 	inventoryHandler := httpapi.NewInventoryHandler(service)
 
-	mux := newRouter(customerHandler, productHandler, inventoryHandler)
+	mux := newRouter(customerHandler, productHandler, inventoryHandler, httpapi.NewOrderHandler(nil))
 
 	body := `{"quantity":5}`
 	req := httptest.NewRequest(
