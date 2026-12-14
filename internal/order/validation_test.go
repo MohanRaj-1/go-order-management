@@ -40,6 +40,32 @@ func TestValidateCustomerID(t *testing.T) {
 	}
 }
 
+func TestValidatePagination(t *testing.T) {
+	tests := []struct {
+		name    string
+		limit   int
+		offset  int
+		wantErr error
+	}{
+		{name: "default pagination with zero offset", limit: DefaultOrderPageSize, offset: 0},
+		{name: "maximum page size", limit: MaxOrderPageSize, offset: 1},
+		{name: "maximum int offset", limit: DefaultOrderPageSize, offset: math.MaxInt},
+		{name: "zero limit", limit: 0, wantErr: ErrInvalidPagination},
+		{name: "negative limit", limit: -1, wantErr: ErrInvalidPagination},
+		{name: "limit exceeds maximum", limit: MaxOrderPageSize + 1, wantErr: ErrInvalidPagination},
+		{name: "negative offset", limit: DefaultOrderPageSize, offset: -1, wantErr: ErrInvalidPagination},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := validatePagination(tt.limit, tt.offset)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("validatePagination(%d, %d) = %v, want %v", tt.limit, tt.offset, err, tt.wantErr)
+			}
+		})
+	}
+}
+
 func TestNormalizeItems(t *testing.T) {
 	tests := []struct {
 		name    string

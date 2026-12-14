@@ -15,13 +15,16 @@ import (
 )
 
 type Service struct {
+	db                 *sql.DB
 	transactionManager *database.TransactionManager
 }
 
 func NewService(
+	db *sql.DB,
 	transactionManager *database.TransactionManager,
 ) *Service {
 	return &Service{
+		db:                 db,
 		transactionManager: transactionManager,
 	}
 }
@@ -112,6 +115,48 @@ func (s *Service) CreateOrder(
 	}
 
 	return createdOrder, nil
+}
+
+func (s *Service) GetOrder(ctx context.Context, orderID int64) (*Order, error) {
+	if err := validateOrderID(orderID); err != nil {
+		return nil, err
+	}
+
+	repository := NewPostgresRepository(s.db)
+	result, err := repository.GetByID(ctx, orderID)
+	if err != nil {
+		return nil, fmt.Errorf("get order ID %d: %w", orderID, err)
+	}
+
+	return result, nil
+}
+
+func (s *Service) ListCustomerOrders(
+	ctx context.Context,
+	customerID int64,
+	limit int,
+	offset int,
+) ([]OrderSummary, int64, error) {
+	if err := validateCustomerID(customerID); err != nil {
+		return nil, 0, err
+	}
+
+	if err := validatePagination(limit, offset); err != nil {
+		return nil, 0, err
+	}
+
+	customerRepository := customer.NewPostgresRepository(s.db)
+	if _, err := customerRepository.GetByID(ctx, customerID); err != nil {
+		return nil, 0, fmt.Errorf("get customer ID %d: %w", customerID, err)
+	}
+
+	repository := NewPostgresRepository(s.db)
+	orders, total, err := repository.ListByCustomerID(ctx, customerID, limit, offset)
+	if err != nil {
+		return nil, 0, fmt.Errorf("list orders for customer ID %d: %w", customerID, err)
+	}
+
+	return orders, total, nil
 }
 
 func (s *Service) UpdateOrderStatus(

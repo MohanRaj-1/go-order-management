@@ -17,6 +17,7 @@ import (
 	httpapi "github.com/MohanRaj-1/go-order-management/internal/http"
 	"github.com/MohanRaj-1/go-order-management/internal/inventory"
 	"github.com/MohanRaj-1/go-order-management/internal/logger"
+	"github.com/MohanRaj-1/go-order-management/internal/order"
 	"github.com/MohanRaj-1/go-order-management/internal/product"
 	"github.com/joho/godotenv"
 )
@@ -60,15 +61,22 @@ func run() (err error) {
 	customerService := customer.NewService(customerRepository)
 	customerHandler := httpapi.NewCustomerHandler(customerService)
 
-	productTransactionManager := database.NewTransactionManager(db)
-	productService := product.NewService(db, productTransactionManager)
+	transactionManager := database.NewTransactionManager(db)
+	productService := product.NewService(db, transactionManager)
 	productHandler := httpapi.NewProductHandler(productService)
 
 	inventoryRepository := inventory.NewPostgresRepository(db)
 	inventoryService := inventory.NewService(inventoryRepository)
 	inventoryHandler := httpapi.NewInventoryHandler(inventoryService)
 
-	mux := newRouter(customerHandler, productHandler, inventoryHandler)
+	orderService := order.NewService(db, transactionManager)
+	orderHandler := httpapi.NewOrderHandler(orderService)
+	mux := newRouter(
+		customerHandler,
+		productHandler,
+		inventoryHandler,
+		orderHandler,
+	)
 
 	server := &http.Server{
 		Addr:              cfg.HTTPAddr,

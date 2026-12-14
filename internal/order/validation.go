@@ -5,6 +5,23 @@ import (
 	"math"
 )
 
+const (
+	DefaultOrderPageSize = 20
+	MaxOrderPageSize     = 100
+)
+
+func validatePagination(limit, offset int) error {
+	if limit <= 0 || limit > MaxOrderPageSize {
+		return ErrInvalidPagination
+	}
+
+	if offset < 0 {
+		return ErrInvalidPagination
+	}
+
+	return nil
+}
+
 func validateOrderID(orderID int64) error {
 	if orderID <= 0 {
 		return ErrInvalidOrderID

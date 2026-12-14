@@ -81,7 +81,7 @@ func TestService_CreateOrder_Success(t *testing.T) {
 	}
 
 	transactionManager := database.NewTransactionManager(db)
-	service := NewService(transactionManager)
+	service := NewService(db, transactionManager)
 	created, err := service.CreateOrder(ctx, customerID, inputs)
 	if err != nil {
 		t.Fatalf("create order: %v", err)
@@ -155,7 +155,7 @@ func TestService_CreateOrder_InsufficientInventory(t *testing.T) {
 		t.Fatalf("stock test products: %v", err)
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	// Reserve the product with sufficient stock first so the second failure exercises rollback.
 	_, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productIDs[0], Quantity: 3},
@@ -241,7 +241,7 @@ func TestService_CreateOrder_OrderPersistenceFailure(t *testing.T) {
 		}
 	})
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	_, err = service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productIDs[0], Quantity: 2},
 		{ProductID: productIDs[1], Quantity: 3},
@@ -300,7 +300,7 @@ func TestService_CreateOrder_ProductNotFound(t *testing.T) {
 		t.Fatalf("lock inventory for product %d: %v", existingProductID, err)
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	_, err = service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: existingProductID, Quantity: 2},
 		{ProductID: math.MaxInt64, Quantity: 1},
@@ -333,7 +333,7 @@ func TestService_CreateOrder_InactiveProduct(t *testing.T) {
 		t.Fatalf("stock test products: %v", err)
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	_, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productIDs[0], Quantity: 2},
 		{ProductID: productIDs[1], Quantity: 3},
@@ -371,7 +371,7 @@ func TestService_CreateOrder_DuplicateProducts(t *testing.T) {
 		}
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productA, Quantity: 2},
 		{ProductID: productB, Quantity: 1},
@@ -452,7 +452,7 @@ func TestService_CreateOrder_InvalidCustomerID(t *testing.T) {
 		t.Fatalf("stock test product: %v", err)
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	for _, customerID := range []int64{0, -1} {
 		t.Run(fmt.Sprintf("customer ID %d", customerID), func(t *testing.T) {
 			_, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
@@ -485,7 +485,7 @@ func TestService_CreateOrder_CustomerNotFound(t *testing.T) {
 	}
 
 	const missingCustomerID int64 = math.MaxInt64
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	_, err := service.CreateOrder(ctx, missingCustomerID, []OrderItemInput{
 		{ProductID: productID, Quantity: 2},
 	})
@@ -516,7 +516,7 @@ func TestService_CreateOrder_PriceSnapshot(t *testing.T) {
 		t.Fatalf("stock test product: %v", err)
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
 	})
@@ -573,7 +573,7 @@ func TestService_CreateOrder_TotalAmountOverflow(t *testing.T) {
 		t.Fatalf("stock test product: %v", err)
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	// The single line must overflow before it can contribute to the order total.
 	_, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
@@ -608,7 +608,7 @@ func TestService_CreateOrder_OrderTotalOverflow(t *testing.T) {
 		t.Fatalf("stock test products: %v", err)
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	_, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productIDs[0], Quantity: quantity},
 		{ProductID: productIDs[1], Quantity: quantity},
@@ -620,6 +620,99 @@ func TestService_CreateOrder_OrderTotalOverflow(t *testing.T) {
 	assertNoCustomerOrders(t, ctx, db, customerID)
 	for _, productID := range productIDs {
 		assertOrderValidationStock(t, ctx, db, productID, quantity, 0)
+	}
+}
+
+func TestService_ListCustomerOrders(t *testing.T) {
+	db := openOrderTestDB(t)
+	customerID, productIDs := createOrderTestFixtures(t, db)
+	emptyCustomerID, _ := createOrderTestFixtures(t, db)
+	service := NewService(db, database.NewTransactionManager(db))
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	repository := NewPostgresRepository(db)
+	older := &Order{CustomerID: customerID, Status: OrderStatusPending}
+	middle := &Order{CustomerID: customerID, Status: OrderStatusPending}
+	newer := &Order{
+		CustomerID: customerID, Status: OrderStatusConfirmed, TotalAmount: 5000,
+		Items: []OrderItem{{ProductID: productIDs[0], Quantity: 2, UnitPrice: 2500}},
+	}
+	for _, fixture := range []*Order{older, middle, newer} {
+		if err := repository.Create(ctx, fixture); err != nil {
+			t.Fatalf("create order fixture: %v", err)
+		}
+	}
+	for i, fixture := range []*Order{middle, older} {
+		createdAt := newer.CreatedAt.Add(-time.Duration(i+1) * time.Hour)
+		if _, err := db.ExecContext(ctx, "UPDATE orders SET created_at = $1 WHERE id = $2", createdAt, fixture.ID); err != nil {
+			t.Fatalf("set creation time for order %d: %v", fixture.ID, err)
+		}
+	}
+
+	tests := []struct {
+		name       string
+		customerID int64
+		limit      int
+		offset     int
+		wantOrders []*Order
+		wantTotal  int64
+		wantErr    error
+	}{
+		{name: "multiple orders", customerID: customerID, limit: DefaultOrderPageSize, wantOrders: []*Order{newer, middle, older}, wantTotal: 3},
+		{name: "limit and offset", customerID: customerID, limit: 1, offset: 1, wantOrders: []*Order{middle}, wantTotal: 3},
+		{name: "customer without orders", customerID: emptyCustomerID, limit: DefaultOrderPageSize},
+		{name: "nonexistent customer", customerID: math.MaxInt64, limit: DefaultOrderPageSize, wantErr: customer.ErrNotFound},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, total, err := service.ListCustomerOrders(ctx, tt.customerID, tt.limit, tt.offset)
+			if !errors.Is(err, tt.wantErr) {
+				t.Fatalf("list customer orders: got error %v, want %v", err, tt.wantErr)
+			}
+			if total != tt.wantTotal {
+				t.Errorf("total = %d, want %d", total, tt.wantTotal)
+			}
+			if tt.wantErr != nil {
+				if got != nil {
+					t.Errorf("orders = %+v, want nil on error", got)
+				}
+				return
+			}
+			if got == nil || len(got) != len(tt.wantOrders) {
+				t.Fatalf("orders = %+v, want a non-nil slice of length %d", got, len(tt.wantOrders))
+			}
+			for i, want := range tt.wantOrders {
+				summary := got[i]
+				if summary.ID != want.ID || summary.CustomerID != want.CustomerID ||
+					summary.Status != want.Status || summary.TotalAmount != want.TotalAmount ||
+					summary.ItemCount != len(want.Items) {
+					t.Errorf("summary %d = %+v, want summary for %+v", i, summary, want)
+				}
+			}
+		})
+	}
+}
+
+func TestService_ListCustomerOrders_InvalidInput(t *testing.T) {
+	service := NewService(nil, nil)
+	tests := []struct {
+		name       string
+		customerID int64
+		limit      int
+		wantErr    error
+	}{
+		{name: "invalid customer ID", customerID: 0, limit: DefaultOrderPageSize, wantErr: ErrInvalidCustomerID},
+		{name: "invalid pagination", customerID: 1, limit: 0, wantErr: ErrInvalidPagination},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			orders, total, err := service.ListCustomerOrders(context.Background(), tt.customerID, tt.limit, 0)
+			if orders != nil || total != 0 || !errors.Is(err, tt.wantErr) {
+				t.Fatalf("got (%v, %d, %v), want (nil, 0, %v)", orders, total, err, tt.wantErr)
+			}
+		})
 	}
 }
 
@@ -644,7 +737,7 @@ func TestService_UpdateOrderStatus_CancelPendingOrder(t *testing.T) {
 		}
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	created, err := service.CreateOrder(ctx, customerID, inputs)
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
@@ -711,7 +804,7 @@ func TestService_UpdateOrderStatus_CancelRollbackOnInventoryReleaseFailure(t *te
 		t.Fatalf("stock test products: %v", err)
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	created, err := service.CreateOrder(ctx, customerID, inputs)
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
@@ -775,7 +868,7 @@ func TestService_UpdateOrderStatus_ConfirmPendingOrder(t *testing.T) {
 		}
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	created, err := service.CreateOrder(ctx, customerID, inputs)
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
@@ -824,7 +917,7 @@ func TestService_UpdateOrderStatus_CancelConfirmedOrder(t *testing.T) {
 		}
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	created, err := service.CreateOrder(ctx, customerID, inputs)
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
@@ -885,7 +978,7 @@ func TestService_UpdateOrderStatus_FulfillConfirmedOrder(t *testing.T) {
 		t.Fatalf("stock product %d: %v", productID, err)
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
 	})
@@ -926,7 +1019,7 @@ func TestService_UpdateOrderStatus_CancelFulfilledOrder(t *testing.T) {
 		t.Fatalf("stock product %d: %v", productID, err)
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
 	})
@@ -972,7 +1065,7 @@ func TestService_UpdateOrderStatus_CancelledOrderCannotTransition(t *testing.T) 
 		t.Fatalf("stock product %d: %v", productID, err)
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
 	})
@@ -1006,7 +1099,7 @@ func TestService_UpdateOrderStatus_CancelledOrderCannotTransition(t *testing.T) 
 
 func TestService_UpdateOrderStatus_InvalidOrderID(t *testing.T) {
 	// ID validation must return before the service needs a transaction manager.
-	service := NewService(nil)
+	service := NewService(nil, nil)
 	for _, orderID := range []int64{0, -1} {
 		t.Run(fmt.Sprintf("order ID %d", orderID), func(t *testing.T) {
 			err := service.UpdateOrderStatus(context.Background(), orderID, OrderStatusConfirmed)
@@ -1033,7 +1126,7 @@ func TestService_UpdateOrderStatus_OrderNotFound(t *testing.T) {
 		t.Fatalf("stock product %d: %v", productID, err)
 	}
 
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
 	})
@@ -1077,7 +1170,7 @@ func TestService_UpdateOrderStatus_ConcurrentCancellation(t *testing.T) {
 		VALUES ($1, $2, $3)`, productID, physicalQuantity, existingReservation); err != nil {
 		t.Fatalf("stock product %d: %v", productID, err)
 	}
-	service := NewService(database.NewTransactionManager(db))
+	service := NewService(db, database.NewTransactionManager(db))
 	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
 	})
@@ -1159,4 +1252,104 @@ func cleanupOrderTestInventory(t *testing.T, db *sql.DB, productIDs []int64) {
 			t.Errorf("clean up test inventory: %v", err)
 		}
 	})
+}
+
+func TestService_GetOrder_Success(t *testing.T) {
+	db := openOrderTestDB(t)
+	customerID, productIDs := createOrderTestFixtures(t, db)
+	cleanupOrderTestInventory(t, db, productIDs)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	productID := productIDs[0]
+	const (
+		unitPrice int64 = 250000
+		quantity  int32 = 2
+		wantTotal int64 = unitPrice * int64(quantity)
+	)
+
+	if _, err := db.ExecContext(ctx,
+		"UPDATE products SET price = $2::numeric / 100 WHERE id = $1",
+		productID, unitPrice,
+	); err != nil {
+		t.Fatalf("set product price: %v", err)
+	}
+
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO inventory (product_id, physical_quantity) VALUES ($1, 10)",
+		productID,
+	); err != nil {
+		t.Fatalf("stock product: %v", err)
+	}
+
+	service := NewService(db, database.NewTransactionManager(db))
+
+	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
+		{ProductID: productID, Quantity: quantity},
+	})
+	if err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+
+	got, err := service.GetOrder(ctx, created.ID)
+	if err != nil {
+		t.Fatalf("get order: %v", err)
+	}
+
+	if got.ID != created.ID ||
+		got.CustomerID != customerID ||
+		got.Status != OrderStatusPending ||
+		got.TotalAmount != wantTotal {
+		t.Errorf("retrieved order = %+v; unexpected order details", got)
+	}
+
+	if len(got.Items) != 1 {
+		t.Fatalf("got %d items, want 1", len(got.Items))
+	}
+
+	item := got.Items[0]
+	if item.ProductID != productID ||
+		item.Quantity != quantity ||
+		item.UnitPrice != unitPrice {
+		t.Errorf("retrieved item = %+v; unexpected item details", item)
+	}
+}
+
+func TestService_GetOrder_NotFound(t *testing.T) {
+	db := openOrderTestDB(t)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	service := NewService(db, database.NewTransactionManager(db))
+
+	const missingOrderID int64 = math.MaxInt64
+
+	got, err := service.GetOrder(ctx, missingOrderID)
+
+	if got != nil {
+		t.Errorf("order = %+v, want nil", got)
+	}
+
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("get missing order: got %v, want %v", err, ErrNotFound)
+	}
+}
+
+func TestService_GetOrder_InvalidOrderID(t *testing.T) {
+	service := NewService(nil, nil)
+
+	for _, orderID := range []int64{0, -1} {
+		t.Run(fmt.Sprintf("order ID %d", orderID), func(t *testing.T) {
+			got, err := service.GetOrder(context.Background(), orderID)
+
+			if got != nil {
+				t.Errorf("order = %+v, want nil", got)
+			}
+
+			if !errors.Is(err, ErrInvalidOrderID) {
+				t.Errorf("get order: got %v, want %v", err, ErrInvalidOrderID)
+			}
+		})
+	}
 }

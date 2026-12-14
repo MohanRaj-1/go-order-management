@@ -11,6 +11,7 @@ func newRouter(
 	customerHandler *httpapi.CustomerHandler,
 	productHandler *httpapi.ProductHandler,
 	inventoryHandler *httpapi.InventoryHandler,
+	orderHandler *httpapi.OrderHandler,
 ) *http.ServeMux {
 	mux := http.NewServeMux()
 
@@ -29,6 +30,12 @@ func newRouter(
 	mux.HandleFunc("PATCH /products/{id}/inventory/physical-quantity", inventoryHandler.AdjustPhysicalQuantity)
 	mux.HandleFunc("POST /products/{id}/inventory/reservations", inventoryHandler.ReserveStock)
 	mux.HandleFunc("POST /products/{id}/inventory/reservations/release", inventoryHandler.ReleaseStock)
+
+	// Order routes
+	mux.HandleFunc("POST /orders", orderHandler.CreateOrder)
+	mux.HandleFunc("GET /orders/{id}", orderHandler.GetOrder)
+	mux.HandleFunc("GET /customers/{customerID}/orders", orderHandler.ListCustomerOrders)
+	mux.HandleFunc("PATCH /orders/{id}/status", orderHandler.UpdateOrderStatus)
 
 	return mux
 }
