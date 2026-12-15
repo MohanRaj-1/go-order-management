@@ -136,9 +136,15 @@ If inventory creation fails, the service returns the error from the transaction 
 
 Using the same transaction ensures that product creation and initial inventory creation are atomic.
 
+The Order service also coordinates inventory mutations as part of order workflows. During order creation, it reserves inventory through the PostgreSQL inventory repository using the order transaction. During cancellation, it releases the corresponding reservations using the same transaction that updates the order status.
+
+This ensures that order persistence and its associated inventory reservation or release either succeed together or are rolled back together.
+
 ### Inventory Operation Boundaries
 
-Subsequent retrieval, physical quantity adjustments, reservations, and releases run through the Inventory service independently of the product creation transaction. Each quantity change uses an atomic conditional PostgreSQL update. PostgreSQL's row-level locking and the conditions on each update protect the quantities when requests target the same product concurrently.
+Standalone inventory retrieval, physical quantity adjustments, reservations, and releases are exposed through the Inventory service. Each quantity mutation uses an atomic conditional PostgreSQL update. PostgreSQL's row-level locking and the conditions on each update protect quantities when concurrent requests target the same product.
+
+Order workflows use the PostgreSQL inventory repository directly within their own transactions so that inventory mutations remain atomic with the corresponding order operations.
 
 ## 6. Migration Management
 
@@ -263,4 +269,6 @@ The Inventory module currently supports the following operations and guarantees.
 - HTTP endpoints for inventory operations.
 - Service, HTTP handler, and PostgreSQL integration tests, including reservation concurrency tests.
 
-Order creation, order cancellation, automatic stock deduction, and coordination between orders and inventory remain outside the current implementation.
+The Order module coordinates inventory reservations during order creation and releases reserved inventory when an order is cancelled. These operations participate in the corresponding order transaction to maintain consistency between order state and inventory reservations.
+
+Automatic physical stock deduction during order fulfillment is not currently implemented.
