@@ -2,9 +2,9 @@
 
 ## Overview
 
-The application uses Go's standard `net/http` package to accept HTTP requests and dispatch them to registered handlers. Server initialization, route registration, and lifecycle management are implemented in [`cmd/api/main.go`](../../cmd/api/main.go).
+The application uses Go's standard `net/http` package to accept HTTP requests and dispatch them to registered handlers. [`cmd/api/main.go`](../../cmd/api/main.go) manages server initialization and lifecycle, while [`cmd/api/router.go`](../../cmd/api/router.go) registers routes.
 
-The current router uses `http.ServeMux` and exposes a health endpoint at `GET /health`. The application manages server startup, failure handling, graceful shutdown, and database resource cleanup.
+The current router uses Go's `http.ServeMux` and registers the application's health, Customer, Product, Inventory, and Order handlers. The application manages server startup, failure handling, graceful shutdown, and database resource cleanup.
 
 ## Server Configuration
 
@@ -25,11 +25,15 @@ The server receives the following settings from the configuration package:
 
 ## Routing
 
-`newRouter()` creates an `http.ServeMux` and registers the health handler using a method-qualified pattern:
+`newRouter()` creates an `http.ServeMux` and registers method-qualified patterns for the following operations.
 
-```go
-mux.HandleFunc("GET /health", healthHandler)
-```
+- Health check at `GET /health`
+- Customer registration and retrieval by ID
+- Product creation and retrieval by ID
+- Inventory retrieval, physical quantity adjustments, stock reservations, and releases
+- Order creation, retrieval by ID, listing by customer, and status updates
+
+See the [API guide](../api.md) for endpoint paths and request and response formats.
 
 The router is assigned to `http.Server.Handler`. Requests for unregistered paths receive the standard `404 Not Found` response. Go's method-aware routing also matches `HEAD` requests to the `GET /health` pattern; other methods for that path receive `405 Method Not Allowed`.
 
@@ -81,12 +85,9 @@ The endpoint confirms that the HTTP handler can respond. It does not query the d
 
 ## Testing
 
-The HTTP tests are implemented in [`cmd/api/main_test.go`](../../cmd/api/main_test.go) using `net/http/httptest`.
+The router tests in [`cmd/api/router_test.go`](../../cmd/api/router_test.go) use `net/http/httptest` to send requests through the mux. They verify the health response, the `404 Not Found` response for an unregistered path, and routing to Customer, Product, and Inventory handlers. The Order smoke test verifies that an invalid order ID reaches the retrieval handler and returns `400 Bad Request`.
 
-| Test | Verified behavior |
-| --- | --- |
-| `TestHealthHandler` | A direct call to the health handler returns status `200` and the exact body `OK\n` |
-| `TestRouterNotFound` | A request to `/missing` through the router returns status `404` |
+The Customer, Product, Inventory, and Order handler tests in [`internal/http`](../../internal/http) verify request validation, response behavior, and error mapping for each module.
 
 Run the HTTP package tests from the repository root:
 
@@ -94,11 +95,15 @@ Run the HTTP package tests from the repository root:
 go test ./cmd/api -count=1 -v
 ```
 
-These tests exercise the handler and router in memory. They do not start a network listener or initialize the database.
+The router tests run in memory without starting a network listener or initializing the database. To include the module handler tests as part of the full suite, run:
+
+```cmd
+go test ./...
+```
 
 ## Current Limitations
 
-- The health endpoint is the only registered application endpoint and does not provide a dependency readiness check.
+- The health endpoint confirms that the HTTP handler can respond but does not provide a dependency readiness check. It does not verify database availability.
 - The server uses plain HTTP through `ListenAndServe()`; TLS is not configured in the application.
-- Authentication, request validation, and application middleware are not implemented.
-- Existing HTTP tests do not cover successful health routing through the mux, method handling, network startup failures, timeout enforcement, signal handling, or graceful and forced shutdown.
+- Authentication and application-wide HTTP middleware are not currently implemented. Request validation is performed by the individual module handlers.
+- Tests cover individual handlers and application route registration, but do not comprehensively exercise network startup failures, timeout enforcement, signal handling, or graceful and forced shutdown.
