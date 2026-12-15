@@ -90,6 +90,21 @@ Both repositories accept `database.DBTX`, allowing them to execute their operati
 
 This ensures that product creation and initial inventory creation succeed or fail together.
 
+Order creation follows a similar sequence.
+
+1. The Order service validates the customer ID and normalizes the requested items.
+2. The transaction manager begins a database transaction.
+3. The service verifies that the customer exists and retrieves the requested products using the transaction.
+4. It captures product prices as order-item price snapshots and calculates the order total.
+5. The inventory repository reserves stock using the same transaction.
+6. The order repository persists the order and its items using that transaction.
+7. The transaction manager commits when all operations succeed.
+8. If any operation in the transaction fails, the transaction manager rolls back all changes, including inventory reservations and any order records written.
+
+Order cancellation also uses a transaction. The service locks the order row using `SELECT ... FOR UPDATE`, validates the status transition, releases the reserved inventory, and updates the order status. These operations commit or roll back together.
+
+The Order service processes reservations and releases in product ID order to reduce the risk of deadlocks when an order contains multiple products.
+
 ## Connectivity Check
 
 `database.Open()` calls `db.PingContext(ctx)` to verify that PostgreSQL can be reached before returning the database handle. This check is necessary because successfully creating a handle with `sql.Open()` does not establish that a database connection is available.
@@ -151,7 +166,7 @@ Foreign keys connecting customers to orders, products to inventory, and orders a
 
 Order items store `unit_price` as a snapshot of the product price at the time of purchase. Changes to a product's current price therefore do not change the price recorded on existing order items.
 
-Order totals are calculated from order-item quantities and unit prices rather than stored as a separate value.
+The Order service calculates the order total from item quantities and their captured unit-price snapshots. The order repository stores the result in `orders.total_amount` when the order is created.
 
 ### Indexes
 
@@ -172,7 +187,7 @@ Schema changes are managed using [Goose](https://github.com/pressly/goose), a da
 
 Migration files are stored in the repository's `migrations/` directory. Goose generates timestamp-based filenames, which establish the migration order.
 
-The initial schema is created through five migrations:
+The initial schema is established through five migrations, followed by a migration that adds the persisted order total:
 
 | Migration            | Description                                                                                                      |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -181,6 +196,8 @@ The initial schema is created through five migrations:
 | `create_inventory`   | Creates the inventory table and its quantity constraints                                                         |
 | `create_orders`      | Creates the orders table, customer foreign key, status constraint, and customer index                            |
 | `create_order_items` | Creates the order items table, foreign keys, quantity and price constraints, and unique order-product constraint |
+
+The subsequent `add_total_amount_to_orders` migration adds `orders.total_amount` as `NUMERIC(19,2)`, backfills existing orders, and requires a non-null, nonnegative total.
 
 Each migration contains two sections:
 
@@ -265,16 +282,16 @@ The database connection is closed after each test, and test records are cleaned 
 
 PostgreSQL is the only configured database. The `internal/database` package provides connection initialization, connection pool configuration, the shared `DBTX` interface, and transaction lifecycle management.
 
-Customer, product, and inventory persistence have been implemented. Product creation and initial inventory creation participate in a single database transaction.
+Customer, product, inventory, and order persistence have been implemented.
 
-The order application module and its persistence workflow have not yet been implemented, although the database schema for orders and order items is already present.
+Product creation and initial inventory creation participate in a single database transaction. Order creation coordinates customer and product validation, inventory reservation, and order persistence within a single transaction. Order cancellation coordinates inventory reservation release and order status updates within a single transaction.
 
 The initial schema establishes table relationships and database-level constraints, but some business rules require application-level enforcement:
 
 - Product creation must create its inventory record in the same database transaction. The schema permits a product without an inventory record.
 - Order creation must include at least one order item. The schema does not independently enforce this requirement.
 - Order status transitions must be validated by the application. The database check constraint restricts permitted status values but does not enforce transition rules.
-- Inventory reservation and fulfillment must use appropriate transactions and concurrency control to prevent overselling.
+- Inventory reservations and releases associated with order creation and cancellation must participate in the corresponding order transactions. Inventory quantity updates must use appropriate concurrency controls to prevent overselling. Physical inventory deduction during fulfillment is not currently implemented.
 - The application must update `updated_at` when records change. The column defaults apply during insertion and do not automatically update the timestamp.
 - Email and SKU normalization, including input validation, remains an application responsibility. The unique indexes provide case-insensitive duplicate protection.
 - The application must validate monetary input where values with more than two fractional digits should be rejected rather than rounded by PostgreSQL's `NUMERIC(10,2)` type.
@@ -286,3 +303,4 @@ The application verifies database connectivity during startup but does not conti
 - [Customer module guide](customer-module.md) — customer persistence and email uniqueness.
 - [Product module guide](product-module.md) — product persistence, validation, and monetary representation.
 - [Inventory module guide](inventory-module.md) — inventory persistence and database constraints.
+- [Order module guide](order-module.md) — order persistence, price snapshots, transaction coordination, and inventory reservation workflows.
