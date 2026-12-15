@@ -214,9 +214,11 @@ go test ./internal/config -count=1 -v
 
 The database connectivity test uses `DATABASE_URL` and is skipped when the variable is not set. When configured, it attempts to connect to the specified PostgreSQL database.
 
-Ensure the specified PostgreSQL instance is running and accessible before running the database connectivity test.
+The module integration tests and transaction manager integration tests use `TEST_DATABASE_URL` and are skipped when it is not set. Configure this variable with a connection string pointing to a dedicated test database. Do not point it at a database containing development or production data, because integration tests may create and modify database records.
 
-Package tests do not call `run()` and therefore do not automatically load the repository's `.env`. To run the integration test, supply `DATABASE_URL` and any required credentials to the test process through a securely configured environment or external tooling. Starting the application with `.env` does not export its values back to the parent terminal.
+Ensure the specified PostgreSQL instance is running and accessible before running database integration tests.
+
+Package tests do not call `run()` and therefore do not automatically load the repository's `.env`. Supply the required database environment variables directly to the test process through a securely configured environment or external tooling. Starting the application with `.env` does not export its values back to the parent terminal.
 
 ## Troubleshooting
 
