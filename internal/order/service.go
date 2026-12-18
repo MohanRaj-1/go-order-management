@@ -19,6 +19,11 @@ type Service struct {
 	transactionManager *database.TransactionManager
 }
 
+type CreateOrderResult struct {
+	Order    *Order
+	Replayed bool
+}
+
 func NewService(
 	db *sql.DB,
 	transactionManager *database.TransactionManager,
@@ -33,7 +38,11 @@ func (s *Service) CreateOrder(
 	ctx context.Context,
 	customerID int64,
 	items []OrderItemInput,
-) (*Order, error) {
+	idempotencyKey string,
+) (*CreateOrderResult, error) {
+	if err := validateIdempotencyKey(idempotencyKey); err != nil {
+		return nil, err
+	}
 
 	if err := validateCustomerID(customerID); err != nil {
 		return nil, err
@@ -44,12 +53,16 @@ func (s *Service) CreateOrder(
 		return nil, err
 	}
 
-	var createdOrder *Order
+	requestHash, err := fingerprintRequest(customerID, normalizedItems)
+	if err != nil {
+		return nil, fmt.Errorf("fingerprint order request: %w", err)
+	}
+
+	var createResult *CreateOrderResult
 	if err := s.transactionManager.WithinTransaction(
 		ctx,
 		func(tx *sql.Tx) error {
 			customerRepository := customer.NewPostgresRepository(tx)
-			productRepository := product.NewPostgresRepository(tx)
 
 			if _, err := customerRepository.GetByID(ctx, customerID); err != nil {
 				return fmt.Errorf(
@@ -59,6 +72,32 @@ func (s *Service) CreateOrder(
 				)
 			}
 
+			idempotencyRepository := NewPostgresIdempotencyRepository(tx)
+			claim, err := idempotencyRepository.Claim(
+				ctx,
+				customerID,
+				idempotencyKey,
+				requestHash,
+			)
+			if err != nil {
+				return fmt.Errorf("claim idempotency key: %w", err)
+			}
+
+			orderRepository := NewPostgresRepository(tx)
+			if !claim.Acquired {
+				existingOrder, err := orderRepository.GetByID(ctx, claim.OrderID)
+				if err != nil {
+					return fmt.Errorf("retrieve order for idempotency key: %w", err)
+				}
+
+				createResult = &CreateOrderResult{
+					Order:    existingOrder,
+					Replayed: true,
+				}
+				return nil
+			}
+
+			productRepository := product.NewPostgresRepository(tx)
 			orderItems := make([]OrderItem, 0, len(normalizedItems))
 			for _, item := range normalizedItems {
 				productRecord, err := productRepository.GetByID(ctx, item.ProductID)
@@ -97,8 +136,7 @@ func (s *Service) CreateOrder(
 				}
 			}
 
-			orderRepository := NewPostgresRepository(tx)
-			createdOrder = &Order{
+			createdOrder := &Order{
 				CustomerID:  customerID,
 				Status:      OrderStatusPending,
 				TotalAmount: totalAmount,
@@ -108,13 +146,25 @@ func (s *Service) CreateOrder(
 				return fmt.Errorf("persist order: %w", err)
 			}
 
+			if err := idempotencyRepository.Complete(
+				ctx,
+				customerID,
+				idempotencyKey,
+				createdOrder.ID,
+			); err != nil {
+				return fmt.Errorf("complete idempotency claim: %w", err)
+			}
+
+			createResult = &CreateOrderResult{
+				Order: createdOrder,
+			}
 			return nil
 		},
 	); err != nil {
 		return nil, fmt.Errorf("create order: %w", err)
 	}
 
-	return createdOrder, nil
+	return createResult, nil
 }
 
 func (s *Service) GetOrder(ctx context.Context, orderID int64) (*Order, error) {

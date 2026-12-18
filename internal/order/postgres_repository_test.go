@@ -91,6 +91,15 @@ func createOrderTestFixtures(t *testing.T, db *sql.DB) (int64, []int64) {
 		// Remove dependent records before their referenced records.
 		_, err := db.ExecContext(
 			cleanupCtx,
+			"DELETE FROM order_idempotency WHERE customer_id = $1",
+			customerID,
+		)
+		if err != nil {
+			t.Errorf("clean up idempotency records: %v", err)
+		}
+
+		_, err = db.ExecContext(
+			cleanupCtx,
 			`DELETE FROM order_items
 			 WHERE order_id IN (
 			     SELECT id FROM orders WHERE customer_id = $1

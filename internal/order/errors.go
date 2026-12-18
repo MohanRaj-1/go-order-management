@@ -15,4 +15,5 @@ var (
 	ErrInvalidStatus           = errors.New("invalid order status")
 	ErrInvalidStatusTransition = errors.New("invalid order status transition")
 	ErrTotalAmountOverflow     = errors.New("order total amount exceeds maximum allowed value")
+	ErrInvalidIdempotencyKey   = errors.New("invalid idempotency key")
 )
