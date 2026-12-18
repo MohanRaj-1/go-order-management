@@ -3,6 +3,7 @@ package order
 import (
 	"fmt"
 	"math"
+	"strings"
 )
 
 const (
@@ -85,4 +86,14 @@ func normalizeItems(items []OrderItemInput) ([]OrderItemInput, error) {
 	}
 
 	return normalized, nil
+}
+
+func validateIdempotencyKey(key string) error {
+	if strings.TrimSpace(key) == "" {
+		return ErrInvalidIdempotencyKey
+	}
+	if len(key) > 255 {
+		return ErrInvalidIdempotencyKey
+	}
+	return nil
 }

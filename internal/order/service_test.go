@@ -19,6 +19,22 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 )
 
+func testIdempotencyKey(t *testing.T) string {
+	t.Helper()
+	return fmt.Sprintf("test-%s", t.Name())
+}
+
+func requireNewOrder(t *testing.T, result *CreateOrderResult) *Order {
+	t.Helper()
+	if result == nil || result.Order == nil {
+		t.Fatal("expected a created order")
+	}
+	if result.Replayed {
+		t.Fatal("expected a newly created order, got a replay")
+	}
+	return result.Order
+}
+
 func TestSortItemsByProductID(t *testing.T) {
 	itemA := OrderItem{
 		ID: 2, OrderID: 7, ProductID: 10, Quantity: 1, UnitPrice: 125,
@@ -82,11 +98,12 @@ func TestService_CreateOrder_Success(t *testing.T) {
 
 	transactionManager := database.NewTransactionManager(db)
 	service := NewService(db, transactionManager)
-	created, err := service.CreateOrder(ctx, customerID, inputs)
+	result, err := service.CreateOrder(ctx, customerID, inputs, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create order: %v", err)
 	}
-	if created == nil || created.ID <= 0 {
+	created := requireNewOrder(t, result)
+	if created.ID <= 0 {
 		t.Fatalf("expected a created order with a generated ID, got %+v", created)
 	}
 
@@ -139,6 +156,229 @@ func TestService_CreateOrder_Success(t *testing.T) {
 	})
 }
 
+func TestService_CreateOrder_IdempotentReplay(t *testing.T) {
+	db := openOrderTestDB(t)
+	customerID, productIDs := createOrderTestFixtures(t, db)
+	cleanupOrderTestInventory(t, db, productIDs)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	productID := productIDs[0]
+	const physicalQuantity, quantity int32 = 10, 2
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO inventory (product_id, physical_quantity) VALUES ($1, $2)",
+		productID, physicalQuantity,
+	); err != nil {
+		t.Fatalf("stock product %d: %v", productID, err)
+	}
+
+	service := NewService(db, database.NewTransactionManager(db))
+	key := testIdempotencyKey(t)
+	items := []OrderItemInput{{ProductID: productID, Quantity: quantity}}
+
+	first, err := service.CreateOrder(ctx, customerID, items, key)
+	if err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	created := requireNewOrder(t, first)
+	if created.ID <= 0 {
+		t.Fatalf("expected a positive order ID, got %d", created.ID)
+	}
+
+	second, err := service.CreateOrder(ctx, customerID, items, key)
+	if err != nil {
+		t.Fatalf("replay order: %v", err)
+	}
+	if second == nil || second.Order == nil {
+		t.Fatal("expected an order on replay")
+	}
+	if !second.Replayed {
+		t.Error("expected the second request to replay the original order")
+	}
+	if second.Order.ID != created.ID {
+		t.Errorf("replayed order ID = %d, want %d", second.Order.ID, created.ID)
+	}
+
+	assertOrderValidationStock(t, ctx, db, productID, physicalQuantity, quantity)
+	assertSingleOrderAndClaim(t, ctx, db, customerID, key, created.ID)
+}
+
+func assertSingleOrderAndClaim(t *testing.T, ctx context.Context, db *sql.DB, customerID int64, key string, orderID int64) {
+	t.Helper()
+	var orderCount, claimCount, linkedCount int
+	err := db.QueryRowContext(ctx, `
+		SELECT (SELECT COUNT(*) FROM orders WHERE customer_id = $1),
+		       COUNT(*),
+		       COUNT(*) FILTER (WHERE order_id = $3)
+		FROM order_idempotency
+		WHERE customer_id = $1 AND idempotency_key = $2
+	`, customerID, key, orderID).Scan(&orderCount, &claimCount, &linkedCount)
+	if err != nil {
+		t.Fatalf("read order and claim: %v", err)
+	}
+	if orderCount != 1 || claimCount != 1 {
+		t.Errorf("got %d orders and %d matching claims, want one of each", orderCount, claimCount)
+	}
+	if linkedCount != 1 {
+		t.Errorf("got %d matching claims linked to order %d, want 1", linkedCount, orderID)
+	}
+}
+
+func TestService_CreateOrder_IdempotentReplayReturnsCurrentOrderState(t *testing.T) {
+	db := openOrderTestDB(t)
+	customerID, productIDs := createOrderTestFixtures(t, db)
+	cleanupOrderTestInventory(t, db, productIDs)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	productID := productIDs[0]
+	const physicalQuantity, quantity int32 = 10, 2
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO inventory (product_id, physical_quantity) VALUES ($1, $2)",
+		productID, physicalQuantity,
+	); err != nil {
+		t.Fatalf("stock product %d: %v", productID, err)
+	}
+
+	service := NewService(db, database.NewTransactionManager(db))
+	key := testIdempotencyKey(t)
+	items := []OrderItemInput{{ProductID: productID, Quantity: quantity}}
+
+	first, err := service.CreateOrder(ctx, customerID, items, key)
+	if err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	created := requireNewOrder(t, first)
+	if created.Status != OrderStatusPending {
+		t.Fatalf("initial order status = %s, want %s", created.Status, OrderStatusPending)
+	}
+
+	if err := service.UpdateOrderStatus(ctx, created.ID, OrderStatusConfirmed); err != nil {
+		t.Fatalf("confirm pending order: %v", err)
+	}
+
+	replay, err := service.CreateOrder(ctx, customerID, items, key)
+	if err != nil {
+		t.Fatalf("replay confirmed order: %v", err)
+	}
+	if replay == nil || replay.Order == nil {
+		t.Fatal("expected an order on replay")
+	}
+	if !replay.Replayed {
+		t.Error("expected an idempotent replay")
+	}
+	if replay.Order.ID != created.ID {
+		t.Errorf("replayed order ID = %d, want %d", replay.Order.ID, created.ID)
+	}
+	if replay.Order.Status != OrderStatusConfirmed {
+		t.Errorf("replayed order status = %s, want %s",
+			replay.Order.Status, OrderStatusConfirmed)
+	}
+
+	assertOrderValidationStock(t, ctx, db, productID, physicalQuantity, quantity)
+	assertSingleOrderAndClaim(t, ctx, db, customerID, key, created.ID)
+}
+
+func TestService_CreateOrder_IdempotencyKeyConflict(t *testing.T) {
+	db := openOrderTestDB(t)
+	customerID, productIDs := createOrderTestFixtures(t, db)
+	cleanupOrderTestInventory(t, db, productIDs)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	productID := productIDs[0]
+	const physicalQuantity, quantity int32 = 10, 2
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO inventory (product_id, physical_quantity) VALUES ($1, $2)",
+		productID, physicalQuantity,
+	); err != nil {
+		t.Fatalf("stock product %d: %v", productID, err)
+	}
+
+	service := NewService(db, database.NewTransactionManager(db))
+	key := testIdempotencyKey(t)
+	first, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
+		{ProductID: productID, Quantity: quantity},
+	}, key)
+	if err != nil {
+		t.Fatalf("create order: %v", err)
+	}
+	created := requireNewOrder(t, first)
+
+	_, err = service.CreateOrder(ctx, customerID, []OrderItemInput{
+		{ProductID: productID, Quantity: 3},
+	}, key)
+	if !errors.Is(err, ErrIdempotencyKeyConflict) {
+		t.Fatalf("expected ErrIdempotencyKeyConflict, got %v", err)
+	}
+
+	assertOrderValidationStock(t, ctx, db, productID, physicalQuantity, quantity)
+	assertSingleOrderAndClaim(t, ctx, db, customerID, key, created.ID)
+}
+
+func TestService_CreateOrder_IdempotencyClaimRolledBackOnFailure(t *testing.T) {
+	db := openOrderTestDB(t)
+	customerID, productIDs := createOrderTestFixtures(t, db)
+	cleanupOrderTestInventory(t, db, productIDs)
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+
+	productID := productIDs[0]
+	const physicalQuantity, quantity int32 = 1, 2
+	if _, err := db.ExecContext(ctx,
+		"INSERT INTO inventory (product_id, physical_quantity) VALUES ($1, $2)",
+		productID, physicalQuantity,
+	); err != nil {
+		t.Fatalf("stock product %d: %v", productID, err)
+	}
+
+	service := NewService(db, database.NewTransactionManager(db))
+	key := testIdempotencyKey(t)
+	items := []OrderItemInput{{ProductID: productID, Quantity: quantity}}
+
+	_, err := service.CreateOrder(ctx, customerID, items, key)
+	if !errors.Is(err, inventory.ErrInsufficientStock) {
+		t.Fatalf("create order: got %v, want %v", err, inventory.ErrInsufficientStock)
+	}
+
+	assertNoCustomerOrders(t, ctx, db, customerID)
+
+	var claimCount int
+	err = db.QueryRowContext(ctx, `
+		SELECT COUNT(*)
+		FROM order_idempotency
+		WHERE customer_id = $1 AND idempotency_key = $2
+	`, customerID, key).Scan(&claimCount)
+	if err != nil {
+		t.Fatalf("count idempotency claims: %v", err)
+	}
+	if claimCount != 0 {
+		t.Errorf("got %d idempotency claims, want 0", claimCount)
+	}
+
+	assertOrderValidationStock(t, ctx, db, productID, physicalQuantity, 0)
+
+	if _, err := db.ExecContext(ctx, `
+		UPDATE inventory
+		SET physical_quantity = 10
+		WHERE product_id = $1
+	`, productID); err != nil {
+		t.Fatalf("increase stock for product %d: %v", productID, err)
+	}
+
+	retry, err := service.CreateOrder(ctx, customerID, items, key)
+	if err != nil {
+		t.Fatalf("retry order creation: %v", err)
+	}
+	created := requireNewOrder(t, retry)
+	if created.ID <= 0 {
+		t.Fatalf("expected a positive order ID, got %d", created.ID)
+	}
+
+	assertOrderValidationStock(t, ctx, db, productID, 10, quantity)
+	assertSingleOrderAndClaim(t, ctx, db, customerID, key, created.ID)
+}
+
 func TestService_CreateOrder_InsufficientInventory(t *testing.T) {
 	db := openOrderTestDB(t)
 	customerID, productIDs := createOrderTestFixtures(t, db)
@@ -160,7 +400,7 @@ func TestService_CreateOrder_InsufficientInventory(t *testing.T) {
 	_, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productIDs[0], Quantity: 3},
 		{ProductID: productIDs[1], Quantity: 5},
-	})
+	}, testIdempotencyKey(t))
 	if !errors.Is(err, inventory.ErrInsufficientStock) {
 		t.Fatalf("create order: got %v, want %v", err, inventory.ErrInsufficientStock)
 	}
@@ -245,7 +485,7 @@ func TestService_CreateOrder_OrderPersistenceFailure(t *testing.T) {
 	_, err = service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productIDs[0], Quantity: 2},
 		{ProductID: productIDs[1], Quantity: 3},
-	})
+	}, testIdempotencyKey(t))
 	var pgErr *pgconn.PgError
 	if !errors.As(err, &pgErr) || pgErr.Code != failureCode {
 		t.Fatalf("create order: got %v, want the test trigger error with SQLSTATE %s", err, failureCode)
@@ -304,7 +544,7 @@ func TestService_CreateOrder_ProductNotFound(t *testing.T) {
 	_, err = service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: existingProductID, Quantity: 2},
 		{ProductID: math.MaxInt64, Quantity: 1},
-	})
+	}, testIdempotencyKey(t))
 	if !errors.Is(err, product.ErrNotFound) {
 		t.Fatalf("create order: got %v, want %v", err, product.ErrNotFound)
 	}
@@ -337,7 +577,7 @@ func TestService_CreateOrder_InactiveProduct(t *testing.T) {
 	_, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productIDs[0], Quantity: 2},
 		{ProductID: productIDs[1], Quantity: 3},
-	})
+	}, testIdempotencyKey(t))
 	if !errors.Is(err, ErrInactiveProduct) {
 		t.Fatalf("create order: got %v, want %v", err, ErrInactiveProduct)
 	}
@@ -372,15 +612,16 @@ func TestService_CreateOrder_DuplicateProducts(t *testing.T) {
 	}
 
 	service := NewService(db, database.NewTransactionManager(db))
-	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
+	result, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productA, Quantity: 2},
 		{ProductID: productB, Quantity: 1},
 		{ProductID: productA, Quantity: 3},
-	})
+	}, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create order: %v", err)
 	}
-	if created == nil || created.ID <= 0 {
+	created := requireNewOrder(t, result)
+	if created.ID <= 0 {
 		t.Fatalf("expected a created order with a generated ID, got %+v", created)
 	}
 
@@ -457,7 +698,7 @@ func TestService_CreateOrder_InvalidCustomerID(t *testing.T) {
 		t.Run(fmt.Sprintf("customer ID %d", customerID), func(t *testing.T) {
 			_, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 				{ProductID: productID, Quantity: 2},
-			})
+			}, testIdempotencyKey(t))
 			if !errors.Is(err, ErrInvalidCustomerID) {
 				t.Fatalf("create order: got %v, want %v", err, ErrInvalidCustomerID)
 			}
@@ -488,7 +729,7 @@ func TestService_CreateOrder_CustomerNotFound(t *testing.T) {
 	service := NewService(db, database.NewTransactionManager(db))
 	_, err := service.CreateOrder(ctx, missingCustomerID, []OrderItemInput{
 		{ProductID: productID, Quantity: 2},
-	})
+	}, testIdempotencyKey(t))
 	if !errors.Is(err, customer.ErrNotFound) {
 		t.Fatalf("create order: got %v, want %v", err, customer.ErrNotFound)
 	}
@@ -517,13 +758,14 @@ func TestService_CreateOrder_PriceSnapshot(t *testing.T) {
 	}
 
 	service := NewService(db, database.NewTransactionManager(db))
-	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
+	result, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
-	})
+	}, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create order: %v", err)
 	}
-	if created == nil || created.ID <= 0 {
+	created := requireNewOrder(t, result)
+	if created.ID <= 0 {
 		t.Fatalf("expected a created order with a generated ID, got %+v", created)
 	}
 
@@ -577,7 +819,7 @@ func TestService_CreateOrder_TotalAmountOverflow(t *testing.T) {
 	// The single line must overflow before it can contribute to the order total.
 	_, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
-	})
+	}, testIdempotencyKey(t))
 	if !errors.Is(err, ErrTotalAmountOverflow) {
 		t.Fatalf("create order: got %v, want %v", err, ErrTotalAmountOverflow)
 	}
@@ -612,7 +854,7 @@ func TestService_CreateOrder_OrderTotalOverflow(t *testing.T) {
 	_, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productIDs[0], Quantity: quantity},
 		{ProductID: productIDs[1], Quantity: quantity},
-	})
+	}, testIdempotencyKey(t))
 	if !errors.Is(err, ErrTotalAmountOverflow) {
 		t.Fatalf("create order: got %v, want %v", err, ErrTotalAmountOverflow)
 	}
@@ -738,10 +980,11 @@ func TestService_UpdateOrderStatus_CancelPendingOrder(t *testing.T) {
 	}
 
 	service := NewService(db, database.NewTransactionManager(db))
-	created, err := service.CreateOrder(ctx, customerID, inputs)
+	result, err := service.CreateOrder(ctx, customerID, inputs, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
 	}
+	created := requireNewOrder(t, result)
 	if created.Status != OrderStatusPending {
 		t.Fatalf("created order status = %s, want %s", created.Status, OrderStatusPending)
 	}
@@ -805,10 +1048,11 @@ func TestService_UpdateOrderStatus_CancelRollbackOnInventoryReleaseFailure(t *te
 	}
 
 	service := NewService(db, database.NewTransactionManager(db))
-	created, err := service.CreateOrder(ctx, customerID, inputs)
+	result, err := service.CreateOrder(ctx, customerID, inputs, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
 	}
+	created := requireNewOrder(t, result)
 	for _, item := range inputs {
 		assertOrderValidationStock(t, ctx, db, item.ProductID, physicalQuantity, item.Quantity)
 	}
@@ -869,10 +1113,11 @@ func TestService_UpdateOrderStatus_ConfirmPendingOrder(t *testing.T) {
 	}
 
 	service := NewService(db, database.NewTransactionManager(db))
-	created, err := service.CreateOrder(ctx, customerID, inputs)
+	result, err := service.CreateOrder(ctx, customerID, inputs, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
 	}
+	created := requireNewOrder(t, result)
 	if created.Status != OrderStatusPending {
 		t.Fatalf("created order status = %s, want %s", created.Status, OrderStatusPending)
 	}
@@ -918,10 +1163,11 @@ func TestService_UpdateOrderStatus_CancelConfirmedOrder(t *testing.T) {
 	}
 
 	service := NewService(db, database.NewTransactionManager(db))
-	created, err := service.CreateOrder(ctx, customerID, inputs)
+	result, err := service.CreateOrder(ctx, customerID, inputs, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
 	}
+	created := requireNewOrder(t, result)
 	if err := service.UpdateOrderStatus(ctx, created.ID, OrderStatusConfirmed); err != nil {
 		t.Fatalf("confirm pending order: %v", err)
 	}
@@ -979,12 +1225,13 @@ func TestService_UpdateOrderStatus_FulfillConfirmedOrder(t *testing.T) {
 	}
 
 	service := NewService(db, database.NewTransactionManager(db))
-	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
+	result, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
-	})
+	}, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
 	}
+	created := requireNewOrder(t, result)
 	if err := service.UpdateOrderStatus(ctx, created.ID, OrderStatusConfirmed); err != nil {
 		t.Fatalf("confirm pending order: %v", err)
 	}
@@ -1020,12 +1267,13 @@ func TestService_UpdateOrderStatus_CancelFulfilledOrder(t *testing.T) {
 	}
 
 	service := NewService(db, database.NewTransactionManager(db))
-	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
+	result, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
-	})
+	}, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
 	}
+	created := requireNewOrder(t, result)
 	if err := service.UpdateOrderStatus(ctx, created.ID, OrderStatusConfirmed); err != nil {
 		t.Fatalf("confirm pending order: %v", err)
 	}
@@ -1066,12 +1314,13 @@ func TestService_UpdateOrderStatus_CancelledOrderCannotTransition(t *testing.T) 
 	}
 
 	service := NewService(db, database.NewTransactionManager(db))
-	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
+	result, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
-	})
+	}, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
 	}
+	created := requireNewOrder(t, result)
 	if err := service.UpdateOrderStatus(ctx, created.ID, OrderStatusCancelled); err != nil {
 		t.Fatalf("cancel pending order: %v", err)
 	}
@@ -1127,12 +1376,13 @@ func TestService_UpdateOrderStatus_OrderNotFound(t *testing.T) {
 	}
 
 	service := NewService(db, database.NewTransactionManager(db))
-	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
+	result, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
-	})
+	}, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
 	}
+	created := requireNewOrder(t, result)
 	assertOrderValidationStock(t, ctx, db, productID, physicalQuantity, quantity)
 
 	const missingOrderID int64 = math.MaxInt64
@@ -1171,12 +1421,13 @@ func TestService_UpdateOrderStatus_ConcurrentCancellation(t *testing.T) {
 		t.Fatalf("stock product %d: %v", productID, err)
 	}
 	service := NewService(db, database.NewTransactionManager(db))
-	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
+	result, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
-	})
+	}, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create pending order: %v", err)
 	}
+	created := requireNewOrder(t, result)
 	assertOrderValidationStock(t, ctx, db, productID, physicalQuantity, existingReservation+quantity)
 
 	const attempts = 2
@@ -1285,12 +1536,13 @@ func TestService_GetOrder_Success(t *testing.T) {
 
 	service := NewService(db, database.NewTransactionManager(db))
 
-	created, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
+	result, err := service.CreateOrder(ctx, customerID, []OrderItemInput{
 		{ProductID: productID, Quantity: quantity},
-	})
+	}, testIdempotencyKey(t))
 	if err != nil {
 		t.Fatalf("create order: %v", err)
 	}
+	created := requireNewOrder(t, result)
 
 	got, err := service.GetOrder(ctx, created.ID)
 	if err != nil {

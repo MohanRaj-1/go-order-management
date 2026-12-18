@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/MohanRaj-1/go-order-management/internal/customer"
@@ -20,7 +21,8 @@ type OrderService interface {
 		ctx context.Context,
 		customerID int64,
 		items []order.OrderItemInput,
-	) (*order.Order, error)
+		idempotencyKey string,
+	) (*order.CreateOrderResult, error)
 
 	GetOrder(ctx context.Context, orderID int64) (*order.Order, error)
 
@@ -119,6 +121,14 @@ func toOrderResponse(o *order.Order) orderResponse {
 }
 
 func (h *OrderHandler) CreateOrder(w http.ResponseWriter, r *http.Request) {
+	idempotencyKey := r.Header.Get("Idempotency-Key")
+	if strings.TrimSpace(idempotencyKey) == "" || len(idempotencyKey) > 255 {
+		writeJSON(w, http.StatusBadRequest, errorResponse{
+			Error: "invalid or missing Idempotency-Key header",
+		})
+		return
+	}
+
 	r.Body = http.MaxBytesReader(w, r.Body, maxRequestBodySize)
 
 	decoder := json.NewDecoder(r.Body)
@@ -151,13 +161,23 @@ func (h *OrderHandler) CreateOrder(w http.ResponseWriter, r *http.Request) {
 		items[i] = order.OrderItemInput{ProductID: item.ProductID, Quantity: item.Quantity}
 	}
 
-	created, err := h.service.CreateOrder(r.Context(), req.CustomerID, items)
+	result, err := h.service.CreateOrder(
+		r.Context(),
+		req.CustomerID,
+		items,
+		idempotencyKey,
+	)
 	if err != nil {
 		writeOrderError(w, err)
 		return
 	}
 
-	if err := writeJSON(w, http.StatusCreated, toOrderResponse(created)); err != nil {
+	status := http.StatusCreated
+	if result.Replayed {
+		status = http.StatusOK
+	}
+
+	if err := writeJSON(w, status, toOrderResponse(result.Order)); err != nil {
 		return
 	}
 }
@@ -287,6 +307,8 @@ func writeOrderError(w http.ResponseWriter, err error) {
 		message = "order not found"
 	case errors.Is(err, order.ErrInvalidCustomerID):
 		message = "invalid customer ID"
+	case errors.Is(err, order.ErrInvalidIdempotencyKey):
+		message = "invalid idempotency key"
 	case errors.Is(err, order.ErrInvalidPagination):
 		message = "invalid pagination parameters"
 	case errors.Is(err, order.ErrEmptyOrder):
@@ -308,6 +330,9 @@ func writeOrderError(w http.ResponseWriter, err error) {
 	case errors.Is(err, order.ErrInactiveProduct):
 		status = http.StatusConflict
 		message = "product is inactive"
+	case errors.Is(err, order.ErrIdempotencyKeyConflict):
+		status = http.StatusConflict
+		message = "idempotency key already used with a different request"
 	case errors.Is(err, inventory.ErrInsufficientStock):
 		status = http.StatusConflict
 		message = "insufficient available stock"

@@ -20,14 +20,16 @@ import (
 )
 
 type fakeOrderService struct {
-	createdOrder *order.Order
+	createResult *order.CreateOrderResult
 	createErr    error
 
-	createCalls   int
-	gotContext    context.Context
-	gotCustomerID int64
-	gotItems      []order.OrderItemInput
+	createCalls       int
+	gotContext        context.Context
+	gotCustomerID     int64
+	gotItems          []order.OrderItemInput
+	gotIdempotencyKey string
 
+	createdOrder  *order.Order
 	getOrderCalls int
 	getOrderID    int64
 	getOrderErr   error
@@ -54,13 +56,15 @@ func (f *fakeOrderService) CreateOrder(
 	ctx context.Context,
 	customerID int64,
 	items []order.OrderItemInput,
-) (*order.Order, error) {
+	idempotencyKey string,
+) (*order.CreateOrderResult, error) {
 	f.createCalls++
 	f.gotContext = ctx
 	f.gotCustomerID = customerID
 	f.gotItems = slices.Clone(items)
+	f.gotIdempotencyKey = idempotencyKey
 
-	return f.createdOrder, f.createErr
+	return f.createResult, f.createErr
 }
 
 func (f *fakeOrderService) GetOrder(ctx context.Context, orderID int64) (*order.Order, error) {
@@ -380,19 +384,23 @@ func TestOrderHandler_GetOrder(t *testing.T) {
 }
 
 func TestOrderHandler_CreateOrder_Success(t *testing.T) {
+	idempotencyKey := "create-order-success-001"
 	createdAt := time.Date(2026, time.December, 10, 10, 0, 0, 0, time.UTC)
 	service := &fakeOrderService{
-		createdOrder: &order.Order{
-			ID:          501,
-			CustomerID:  42,
-			Status:      order.OrderStatusPending,
-			TotalAmount: 16000000,
-			Items: []order.OrderItem{
-				{ID: 1, OrderID: 501, ProductID: 101, Quantity: 2, UnitPrice: 7500000},
-				{ID: 2, OrderID: 501, ProductID: 102, Quantity: 1, UnitPrice: 1000000},
+		createResult: &order.CreateOrderResult{
+			Order: &order.Order{
+				ID:          501,
+				CustomerID:  42,
+				Status:      order.OrderStatusPending,
+				TotalAmount: 16000000,
+				Items: []order.OrderItem{
+					{ID: 1, OrderID: 501, ProductID: 101, Quantity: 2, UnitPrice: 7500000},
+					{ID: 2, OrderID: 501, ProductID: 102, Quantity: 1, UnitPrice: 1000000},
+				},
+				CreatedAt: createdAt,
+				UpdatedAt: createdAt,
 			},
-			CreatedAt: createdAt,
-			UpdatedAt: createdAt,
+			Replayed: false,
 		},
 	}
 	handler := NewOrderHandler(service)
@@ -403,6 +411,7 @@ func TestOrderHandler_CreateOrder_Success(t *testing.T) {
 			{"product_id": 102, "quantity": 1}
 		]
 	}`))
+	req.Header.Set("Idempotency-Key", idempotencyKey)
 	ctx, cancel := context.WithCancel(req.Context())
 	defer cancel()
 	req = req.WithContext(ctx)
@@ -425,6 +434,13 @@ func TestOrderHandler_CreateOrder_Success(t *testing.T) {
 	}
 	if service.gotCustomerID != 42 {
 		t.Errorf("customer ID = %d, want 42", service.gotCustomerID)
+	}
+	if service.gotIdempotencyKey != idempotencyKey {
+		t.Errorf(
+			"idempotency key = %q, want %q",
+			service.gotIdempotencyKey,
+			idempotencyKey,
+		)
 	}
 	wantItems := []order.OrderItemInput{
 		{ProductID: 101, Quantity: 2},
@@ -455,6 +471,160 @@ func TestOrderHandler_CreateOrder_Success(t *testing.T) {
 	}
 }
 
+func TestOrderHandler_CreateOrder_Replay(t *testing.T) {
+	idempotencyKey := "create-order-replay-001"
+	createdAt := time.Date(2026, time.December, 10, 10, 0, 0, 0, time.UTC)
+
+	service := &fakeOrderService{
+		createResult: &order.CreateOrderResult{
+			Order: &order.Order{
+				ID:          501,
+				CustomerID:  42,
+				Status:      order.OrderStatusConfirmed,
+				TotalAmount: 16000000,
+				Items: []order.OrderItem{
+					{ID: 1, OrderID: 501, ProductID: 101, Quantity: 2, UnitPrice: 7500000},
+				},
+				CreatedAt: createdAt,
+				UpdatedAt: createdAt,
+			},
+			Replayed: true,
+		},
+	}
+
+	handler := NewOrderHandler(service)
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/orders",
+		strings.NewReader(`{
+            "customer_id": 42,
+            "items": [{"product_id": 101, "quantity": 2}]
+        }`),
+	)
+	req.Header.Set("Idempotency-Key", idempotencyKey)
+
+	rec := httptest.NewRecorder()
+	handler.CreateOrder(rec, req)
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusOK, rec.Body.String())
+	}
+
+	if service.createCalls != 1 {
+		t.Errorf("CreateOrder calls = %d, want 1", service.createCalls)
+	}
+
+	if service.gotIdempotencyKey != idempotencyKey {
+		t.Errorf("idempotency key = %q, want %q", service.gotIdempotencyKey, idempotencyKey)
+	}
+
+	var got orderResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if got.ID != 501 {
+		t.Errorf("order ID = %d, want 501", got.ID)
+	}
+	if got.Status != order.OrderStatusConfirmed {
+		t.Errorf("order status = %q, want %q", got.Status, order.OrderStatusConfirmed)
+	}
+}
+
+func TestOrderHandler_CreateOrder_InvalidIdempotencyKey(t *testing.T) {
+	tests := []struct {
+		name string
+		key  string
+	}{
+		{
+			name: "missing key",
+			key:  "",
+		},
+		{
+			name: "whitespace-only key",
+			key:  "   \t ",
+		},
+		{
+			name: "key exceeds 255 bytes",
+			key:  strings.Repeat("a", 256),
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			service := &fakeOrderService{}
+			handler := NewOrderHandler(service)
+
+			req := httptest.NewRequest(
+				http.MethodPost,
+				"/orders",
+				strings.NewReader(`{"customer_id":42,"items":[{"product_id":101,"quantity":1}]}`),
+			)
+
+			if tt.key != "" {
+				req.Header.Set("Idempotency-Key", tt.key)
+			}
+
+			rec := httptest.NewRecorder()
+			handler.CreateOrder(rec, req)
+
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf(
+					"status = %d, want %d; body: %s",
+					rec.Code,
+					http.StatusBadRequest,
+					rec.Body.String(),
+				)
+			}
+
+			if service.createCalls != 0 {
+				t.Errorf("CreateOrder calls = %d, want 0", service.createCalls)
+			}
+		})
+	}
+}
+
+func TestOrderHandler_CreateOrder_PreservesIdempotencyKey(t *testing.T) {
+	idempotencyKey := "  create-order-001  "
+
+	service := &fakeOrderService{
+		createResult: &order.CreateOrderResult{
+			Order: &order.Order{
+				ID:         501,
+				CustomerID: 42,
+				Status:     order.OrderStatusPending,
+			},
+			Replayed: false,
+		},
+	}
+
+	handler := NewOrderHandler(service)
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/orders",
+		strings.NewReader(`{
+            "customer_id": 42,
+            "items": [{"product_id": 101, "quantity": 1}]
+        }`),
+	)
+	req.Header.Set("Idempotency-Key", idempotencyKey)
+
+	rec := httptest.NewRecorder()
+	handler.CreateOrder(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d, want %d; body: %s", rec.Code, http.StatusCreated, rec.Body.String())
+	}
+
+	if service.gotIdempotencyKey != idempotencyKey {
+		t.Errorf(
+			"idempotency key = %q, want exact value %q",
+			service.gotIdempotencyKey,
+			idempotencyKey,
+		)
+	}
+}
+
 func TestOrderHandler_CreateOrder_ServiceErrors(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -462,6 +632,8 @@ func TestOrderHandler_CreateOrder_ServiceErrors(t *testing.T) {
 		wantStatus  int
 		wantMessage string
 	}{
+		{"invalid idempotency key", order.ErrInvalidIdempotencyKey, http.StatusBadRequest, "invalid idempotency key"},
+		{"idempotency key conflict", order.ErrIdempotencyKeyConflict, http.StatusConflict, "idempotency key already used with a different request"},
 		{"invalid customer ID", order.ErrInvalidCustomerID, http.StatusBadRequest, "invalid customer ID"},
 		{"empty order", order.ErrEmptyOrder, http.StatusBadRequest, "order must contain at least one item"},
 		{"invalid product ID", order.ErrInvalidProductID, http.StatusBadRequest, "invalid product ID"},
@@ -485,6 +657,7 @@ func TestOrderHandler_CreateOrder_ServiceErrors(t *testing.T) {
 			}
 			handler := NewOrderHandler(service)
 			req := httptest.NewRequest(http.MethodPost, "/orders", strings.NewReader(body))
+			req.Header.Set("Idempotency-Key", "service-error-test-001")
 			rec := httptest.NewRecorder()
 
 			handler.CreateOrder(rec, req)
@@ -536,6 +709,7 @@ func TestOrderHandler_CreateOrder_InvalidRequestBody(t *testing.T) {
 			service := &fakeOrderService{}
 			handler := NewOrderHandler(service)
 			req := httptest.NewRequest(http.MethodPost, "/orders", strings.NewReader(tt.body))
+			req.Header.Set("Idempotency-Key", "invalid-body-test-001")
 			rec := httptest.NewRecorder()
 
 			handler.CreateOrder(rec, req)
@@ -555,11 +729,19 @@ func TestOrderHandler_CreateOrder_InvalidRequestBody(t *testing.T) {
 
 func TestOrderHandler_CreateOrder_EmptyResponseItems(t *testing.T) {
 	service := &fakeOrderService{
-		createdOrder: &order.Order{ID: 501, CustomerID: 42, Status: order.OrderStatusPending},
+		createResult: &order.CreateOrderResult{
+			Order: &order.Order{
+				ID:         501,
+				CustomerID: 42,
+				Status:     order.OrderStatusPending,
+			},
+			Replayed: false,
+		},
 	}
 	handler := NewOrderHandler(service)
 	const body = `{"customer_id":42,"items":[{"product_id":101,"quantity":2}]}`
 	req := httptest.NewRequest(http.MethodPost, "/orders", strings.NewReader(body))
+	req.Header.Set("Idempotency-Key", "empty-response-items-001")
 	rec := httptest.NewRecorder()
 
 	handler.CreateOrder(rec, req)
