@@ -121,7 +121,7 @@ If `db.Close()` returns an error, the deferred function logs `Failed to close da
 
 ## Database Schema
 
-The initial database schema consists of five tables: `customers`, `products`, `inventory`, `orders`, and `order_items`.
+The initial database schema consists of five tables: `customers`, `products`, `inventory`, `orders`, and `order_items`. A subsequent migration adds the `order_idempotency` table to support idempotent order creation.
 
 ### Tables and Relationships
 
@@ -132,6 +132,7 @@ The initial database schema consists of five tables: `customers`, `products`, `i
 | `inventory`   | Tracks physical and reserved quantities for products                                                |
 | `orders`      | Stores customer orders and their status                                                             |
 | `order_items` | Stores the products and quantities included in each order, together with their purchase-time prices |
+| `order_idempotency` | Stores idempotency keys, request fingerprints, associated order references, and retention timestamps for order creation requests |
 
 The relationships are:
 
@@ -139,8 +140,37 @@ The relationships are:
 - One order can contain multiple order items.
 - One product can appear in multiple order items.
 - Each product can have at most one inventory record.
+- Each idempotency record belongs to one customer.
+- A completed idempotency record references an order.
+- The schema allows multiple idempotency records to reference the same order. Reclaiming an expired key clears its previous order reference so the key can be associated with a new order.
 
 The inventory relationship is enforced through a unique constraint on `inventory.product_id`. The database does not require every product to have an inventory record; the application is responsible for creating both records together.
+
+### Order Idempotency Table
+
+The `order_idempotency` table stores idempotency claims for order creation requests.
+
+| Column | Type | Constraints and Purpose |
+|---|---|---|
+| `id` | `BIGINT` | Generated identity primary key |
+| `customer_id` | `BIGINT` | Required foreign key referencing `customers(id)` |
+| `idempotency_key` | `VARCHAR(255)` | Required key supplied through the `Idempotency-Key` request header |
+| `request_hash` | `VARCHAR(64)` | Required SHA-256 request fingerprint represented as hexadecimal |
+| `order_id` | `BIGINT` | Nullable foreign key referencing `orders(id)` |
+| `created_at` | `TIMESTAMPTZ` | Required creation timestamp |
+| `expires_at` | `TIMESTAMPTZ` | Required expiration timestamp |
+
+The table enforces the following constraints.
+
+- `UNIQUE (customer_id, idempotency_key)` ensures that each customer has at most one record for a given key.
+- The customer and order foreign keys use `ON DELETE RESTRICT`.
+- The key must contain at least one character after `BTRIM` removes surrounding spaces. The application rejects whitespace-only keys.
+- The request hash must contain exactly 64 hexadecimal characters.
+- The expiration timestamp must be later than the creation timestamp.
+
+The `order_id` column is nullable so the service can acquire a claim before creating the order. After persisting the order and its items, the service completes the claim by associating it with the order within the same transaction.
+
+A successful order creation commits the claim with its associated order. The schema permits a null `order_id`, and its foreign keys verify the customer and order independently. The repository's `Complete` method requires an incomplete claim and checks that the order belongs to the claim's customer before linking them.
 
 ### Customer Table
 
@@ -178,6 +208,9 @@ Primary key and unique constraints create their corresponding indexes automatica
 | `products_sku_lower_uidx`          | Enforces case-insensitive product SKU uniqueness                                   |
 | `orders_customer_id_idx`           | Supports retrieving orders by customer                                             |
 | `order_items_order_product_unique` | Enforces product uniqueness within an order and supports retrieving items by order |
+| `order_idempotency_customer_key_unique` | Enforces uniqueness of idempotency keys within each customer and supports claim lookups |
+
+PostgreSQL creates `order_idempotency_customer_key_unique` automatically to back the table's named unique constraint on `(customer_id, idempotency_key)`.
 
 PostgreSQL does not automatically create indexes on referencing foreign-key columns. The initial schema adds indexes based on known query patterns rather than indexing every foreign key. Additional indexes can be introduced when query requirements and performance measurements justify them.
 
@@ -187,7 +220,7 @@ Schema changes are managed using [Goose](https://github.com/pressly/goose), a da
 
 Migration files are stored in the repository's `migrations/` directory. Goose generates timestamp-based filenames, which establish the migration order.
 
-The initial schema is established through five migrations, followed by a migration that adds the persisted order total:
+The initial schema is established through five migrations, followed by migrations that add the persisted order total and support idempotent order creation:
 
 | Migration            | Description                                                                                                      |
 | -------------------- | ---------------------------------------------------------------------------------------------------------------- |
@@ -196,8 +229,10 @@ The initial schema is established through five migrations, followed by a migrati
 | `create_inventory`   | Creates the inventory table and its quantity constraints                                                         |
 | `create_orders`      | Creates the orders table, customer foreign key, status constraint, and customer index                            |
 | `create_order_items` | Creates the order items table, foreign keys, quantity and price constraints, and unique order-product constraint |
+| `add_total_amount_to_orders` | Adds `orders.total_amount` as `NUMERIC(19,2)`, backfills existing orders, and enforces a non-null, nonnegative total |
+| `create_order_idempotency` | Creates the order idempotency table, customer and order foreign keys, unique customer-key constraint, and validation constraints |
 
-The subsequent `add_total_amount_to_orders` migration adds `orders.total_amount` as `NUMERIC(19,2)`, backfills existing orders, and requires a non-null, nonnegative total.
+The subsequent `create_order_idempotency` migration creates the `order_idempotency` table and its constraints.
 
 Each migration contains two sections:
 
