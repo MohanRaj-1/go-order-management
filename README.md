@@ -5,7 +5,7 @@ A Go backend engineering project focused on building a reliable order management
 ## Project Goals
 
 - Design a maintainable backend architecture in Go.
-- Build REST APIs for products, inventory, and orders.
+- Build REST APIs for customers, products, inventory, and orders.
 - Use PostgreSQL for persistence and transactional integrity.
 - Handle concurrent requests without overselling inventory.
 - Explore timeouts, cancellation, retries, and idempotency.
@@ -14,14 +14,18 @@ A Go backend engineering project focused on building a reliable order management
 
 ## Project Scope
 
-The system will evolve incrementally, beginning with a modular monolith. Architecture and technology choices will be driven by concrete requirements rather than unnecessary complexity.
+The system is being developed incrementally as a modular monolith. Architecture and technology choices are driven by concrete requirements rather than unnecessary complexity.
+
+The initial focus is on correctness, transactional consistency, concurrency, and reliable HTTP behavior. Additional infrastructure and distributed-systems components will be introduced as the application evolves.
 
 ## Technology Stack
 
 - **Language:** Go
 - **Database:** PostgreSQL
-- **API:** HTTP/REST
-- **Testing:** Go testing tools and appropriate integration testing
+- **Database access:** `database/sql` with the pgx standard-library adapter
+- **API:** HTTP/REST using Go's `net/http`
+- **Logging:** Structured logging with `log/slog`
+- **Testing:** Go testing tools, HTTP test utilities, and PostgreSQL integration tests
 
 Additional technologies will be introduced only when justified by the project's requirements.
 
@@ -31,26 +35,91 @@ See [docs/roadmap.md](docs/roadmap.md) for the planned milestones and completion
 
 ## Project Status
 
-**Status:** Core application foundation and initial domain functionality implemented; development in progress.
+**Status:** Core order-management functionality implemented. Reliability and observability improvements are in progress.
 
-The project currently includes:
+The current implementation includes:
 
-- HTTP server with a health endpoint and graceful shutdown.
+### Application Foundation
+
+- Modular monolith architecture with clearly defined package responsibilities.
 - Environment-based configuration and validation, with optional local `.env` loading.
 - Structured JSON logging.
-- PostgreSQL connection initialization, connection pool configuration, and startup connectivity verification.
-- Database schema and versioned migrations for customers, products, inventory, orders, and order items.
-- Customer domain and PostgreSQL persistence, with HTTP endpoints for customer creation and retrieval.
-- Product domain, validation, and PostgreSQL persistence.
-- Initial inventory record creation as part of product creation.
-- Transaction management to ensure product and initial inventory creation succeed or roll back together.
-- Unit tests and database integration tests for important application behavior.
+- PostgreSQL connection initialization, connection-pool configuration, and startup connectivity verification.
+- HTTP server configuration, timeouts, and graceful shutdown.
 
-The current implementation follows a modular monolith architecture. Product and inventory creation share a database transaction to preserve data consistency.
+### Domain Modules
 
-Further development will focus on order-management workflows, inventory operations, API expansion, concurrency control, and distributed-systems concepts.
+- Customer registration and retrieval.
+- Product creation, validation, and retrieval.
+- Inventory retrieval, physical quantity adjustments, stock reservations, and reservation releases.
+- Order creation, retrieval, and paginated customer order listing.
+- Order status management with validated state transitions.
+- Product price snapshots captured when orders are created.
 
-For local configuration, copy `.env.example` to `.env` and follow the [local development setup guide](docs/development/local-setup.md#configure-the-environment). `.env` is ignored by Git; production and CI can supply environment variables directly.
+### Data Consistency and Reliability
+
+- PostgreSQL transactions for operations that span multiple domain modules.
+- Atomic inventory updates to protect available-stock invariants during concurrent reservations.
+- Consistent product-ID ordering for inventory mutations to reduce deadlock risk.
+- Transactional order creation, including inventory reservations and order persistence.
+- Idempotent order creation using customer-scoped `Idempotency-Key` values.
+- Request fingerprinting and duplicate-request handling.
+- Rollback of idempotency claims when order creation fails.
+
+### HTTP Reliability and Observability
+
+- Server-generated request IDs returned through the `X-Request-ID` response header.
+- Structured HTTP request logging with request ID, method, path, status, and duration.
+- Separate liveness (`GET /health`) and database readiness (`GET /ready`) endpoints.
+- Synchronous listener binding and explicit server lifecycle management.
+- Graceful shutdown with timeout-based forced connection closure.
+
+### Testing and Documentation
+
+- Unit tests for application and domain behavior.
+- PostgreSQL integration tests for persistence and transactional behavior.
+- Concurrency tests for inventory reservations and order operations.
+- Failure-path tests for transaction rollback, readiness checks, and server shutdown.
+- Technical documentation covering architecture, configuration, logging, database access, HTTP server behavior, and domain modules.
+
+The application follows a modular monolith architecture. PostgreSQL provides the transactional boundaries needed to keep related order, inventory, and idempotency operations consistent.
+
+## Current Development Focus
+
+The current milestone focuses on reliability and observability:
+
+- Request identification and structured HTTP request logging.
+- Liveness and database readiness checks.
+- HTTP server lifecycle and shutdown behavior.
+- Failure-oriented testing.
+- Documentation and engineering review.
+
+Future work will explore application metrics, distributed tracing, Redis caching, Kafka-based event processing, gRPC, and deployment infrastructure as their requirements are introduced.
+
+## Local Development
+
+For local configuration, copy `.env.example` to `.env` and follow the [local development setup guide](docs/development/local-setup.md#configure-the-environment).
+
+`.env` is ignored by Git. Production and CI environments can supply configuration through environment variables directly.
+
+Run the test suite from the repository root:
+
+```bash
+go test ./...
+```
+
+Run the race detector:
+
+```bash
+go test -race ./...
+```
+
+Run static analysis:
+
+```bash
+go vet ./...
+```
+
 The project is under active development and is not yet production-ready.
 
 ## Engineering Principles

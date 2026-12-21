@@ -35,9 +35,35 @@ The configured level sets the JSON handler's minimum threshold: records at that 
 `run()` in [`cmd/api/main.go`](../../cmd/api/main.go) uses the configured application logger for the following lifecycle events. Informational events use `Info()`, and failures use `Error()`, subject to the configured minimum level.
 
 - Startup: after database initialization succeeds, the application logs `Database connection established`. Local environment-file loading, configuration-loading, and database-initialization failures are returned to `main()` rather than logged at those call sites.
-- Runtime: immediately before calling `ListenAndServe()`, the server goroutine logs `Starting HTTP server` with an `address` attribute. This records the startup attempt, not confirmation that the server is listening. A returned server error other than `http.ErrServerClosed` is logged as `HTTP server failed` with an `error` attribute.
+- Runtime: the application binds the HTTP listener before starting the serving goroutine. The goroutine logs `Starting HTTP server` with an `address` attribute before calling `server.Serve(listener)`. Unexpected serving errors are logged as `HTTP server failed` with an `error` attribute. Listener bind failures are returned to `main()` through the application error path. The application treats `http.ErrServerClosed` as normal shutdown.
 - Shutdown: a termination signal produces `Shutdown signal received`. Errors from graceful shutdown and forced closure produce `Graceful shutdown failed` and `Force closing server failed`, respectively, each with an `error` attribute. After shutdown processing and receipt of the server result, the application logs `HTTP server stopped`. Deferred database cleanup logs `Failed to close database connection` with an `error` attribute if closing the pool fails.
 - Application failure: when `run()` returns an error, `main()` logs `Application failed` with an `error` attribute and exits with status `1`. This call uses the default `slog` logger; the application does not replace it with `appLogger`, so it does not inherit the application's JSON handler or configured minimum level.
+
+## HTTP Request Logging
+
+The middleware in `internal/http/middleware.go` records completed HTTP requests using the configured application logger.
+
+Each request log contains five request attributes.
+
+| Attribute | Description |
+|---|---|
+| `request_id` | Server-generated request identifier |
+| `method` | HTTP method |
+| `path` | Requested URL path, excluding query parameters |
+| `status` | HTTP response status code |
+| `duration_ms` | Request duration in milliseconds |
+
+The middleware logs responses with status codes of 500 or higher at `ERROR` level and all other completed responses at `INFO` level. When a handler writes a response body without explicitly setting a status code, the middleware records an implicit `200 OK`.
+
+### Request Identification
+
+The request ID middleware uses `crypto/rand` to generate a cryptographically secure 128-bit identifier for each incoming request and encodes it as a 32-character hexadecimal string.
+
+The middleware generates its own ID even when the client supplies an `X-Request-ID` header. It stores the generated ID in the request context and returns it through the `X-Request-ID` response header. The request-logging middleware reads the same ID from the context, allowing the response and its log record to be correlated.
+
+### Middleware Ordering
+
+The request ID middleware wraps the request-logging middleware. This makes the generated ID available in the context when the logging middleware records the completed request.
 
 ## Testing
 
@@ -57,6 +83,14 @@ go test ./internal/logger -count=1 -v
 
 ## Current Limitations
 
-The application writes its configured JSON logs to standard output. Although the logger accepts any `io.Writer`, the application does not configure file output, rotation, retention, or log shipping; collecting and retaining standard-output logs requires external tooling.
+The request-logging response writer exposes the standard `http.ResponseWriter` methods only. Optional interfaces such as `http.Flusher`, `http.Hijacker`, `http.Pusher`, and `io.ReaderFrom` are unavailable through this middleware. The wrapper omits the `Unwrap` method that `http.ResponseController` uses to reach the underlying writer.
 
-Logging currently covers application lifecycle events rather than individual HTTP requests. There is no request-logging middleware or automatic request correlation ID, and the logger does not add source locations or stack traces. The final application-failure message uses the default `slog` logger separately, so the application does not produce a uniform JSON format for every log message.
+The application writes its configured JSON logs to standard output. The logger accepts any `io.Writer`, but file output, rotation, retention, and log shipping are outside the application configuration. Collecting and retaining standard-output logs requires external tooling.
+
+HTTP request logging records the request ID, method, path, response status, and duration. It excludes query parameters and request and response bodies.
+
+Request IDs support correlation within this application. Propagating a trusted correlation ID across services is outside the current implementation.
+
+The logger omits source locations and stack traces.
+
+The final application-failure message uses the default `slog` logger, which has its own output format separate from the configured JSON logs.

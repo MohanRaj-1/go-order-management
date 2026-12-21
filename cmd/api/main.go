@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -76,23 +77,19 @@ func run() (err error) {
 		productHandler,
 		inventoryHandler,
 		orderHandler,
+		db,
 	)
 
 	server := &http.Server{
-		Addr:              cfg.HTTPAddr,
-		Handler:           mux,
+		Addr: cfg.HTTPAddr,
+		Handler: httpapi.RequestIDMiddleware(
+			httpapi.RequestLoggingMiddleware(appLogger, mux),
+		),
 		ReadHeaderTimeout: cfg.HTTPReadHeaderTimeout,
 		ReadTimeout:       cfg.HTTPReadTimeout,
 		WriteTimeout:      cfg.HTTPWriteTimeout,
 		IdleTimeout:       cfg.HTTPIdleTimeout,
 	}
-
-	serverErrors := make(chan error, 1)
-
-	go func() {
-		appLogger.Info("Starting HTTP server", "address", server.Addr)
-		serverErrors <- server.ListenAndServe()
-	}()
 
 	signalCtx, stop := signal.NotifyContext(
 		context.Background(),
@@ -100,6 +97,33 @@ func run() (err error) {
 		syscall.SIGTERM,
 	)
 	defer stop()
+
+	return serveHTTP(signalCtx, server, appLogger, cfg.HTTPShutdownTimeout)
+}
+
+func serveHTTP(
+	ctx context.Context,
+	server *http.Server,
+	appLogger *slog.Logger,
+	shutdownTimeout time.Duration,
+) error {
+
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("HTTP server context already cancelled: %w", err)
+	}
+
+	listener, err := net.Listen("tcp", server.Addr)
+	if err != nil {
+		appLogger.Error("HTTP server failed", "error", err)
+		return fmt.Errorf("HTTP server failed: %w", err)
+	}
+
+	serverErrors := make(chan error, 1)
+
+	go func() {
+		appLogger.Info("Starting HTTP server", "address", server.Addr)
+		serverErrors <- server.Serve(listener)
+	}()
 
 	var serverErr error
 	serverResultReceived := false
@@ -113,13 +137,13 @@ func run() (err error) {
 			appLogger.Error("HTTP server failed", "error", err)
 		}
 
-	case <-signalCtx.Done():
+	case <-ctx.Done():
 		appLogger.Info("Shutdown signal received")
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(
 		context.Background(),
-		cfg.HTTPShutdownTimeout,
+		shutdownTimeout,
 	)
 	defer cancel()
 
@@ -131,6 +155,10 @@ func run() (err error) {
 			appLogger.Error("Force closing server failed", "error", closeErr)
 			shutdownErr = errors.Join(shutdownErr, closeErr)
 		}
+	}
+
+	if closeErr := listener.Close(); closeErr != nil && !errors.Is(closeErr, net.ErrClosed) {
+		shutdownErr = errors.Join(shutdownErr, fmt.Errorf("close HTTP listener: %w", closeErr))
 	}
 
 	if !serverResultReceived {

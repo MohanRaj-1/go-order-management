@@ -45,12 +45,15 @@ docs/
 - Load application configuration.
 - Initialize infrastructure dependencies.
 - Construct application services and HTTP handlers.
-- Start the HTTP server.
-- Coordinate graceful shutdown.
+- Compose HTTP middleware and register application routes.
+- Bind the HTTP listener and coordinate server startup.
+- Handle graceful shutdown and force-close connections if graceful shutdown fails.
 
 ### internal/http
 
-- Register HTTP routes.
+- Generate request IDs and propagate them through request contexts.
+- Log HTTP request completion with structured attributes.
+- Provide liveness and database readiness handlers.
 - Decode and validate request formats.
 - Call application-level operations.
 - Translate application results and errors into HTTP responses.
@@ -177,9 +180,18 @@ The transaction manager owns transaction lifecycle management but does not conta
 - Order cancellation and inventory reservation release must succeed or fail together.
 - Internal error details must not be exposed in HTTP responses.
 
-Order creation currently does not implement idempotency keys. A retry after an uncertain transaction outcome is therefore not guaranteed to identify an earlier logical request.
+### Order Creation Idempotency
 
-Idempotency-key persistence and retry handling remain future considerations.
+Order creation supports idempotent requests through the `Idempotency-Key` HTTP header.
+
+- Keys are scoped to the customer.
+- The service generates a fingerprint from the normalized request.
+- Repeating the same key and normalized payload within the retention period returns the original order in its current state.
+- Reusing an unexpired key with a different normalized payload returns `409 Conflict`.
+- Successful idempotency records are retained for 24 hours.
+- Failed order creation rolls back the idempotency claim together with the order and inventory changes.
+
+The idempotency claim, order, order items, and inventory reservations share a PostgreSQL transaction.
 
 ## 8. Testing Strategy
 
@@ -204,9 +216,32 @@ Order service tests cover concurrent cancellation and verify the product-ID sort
 
 Verify transaction rollback behavior and relevant error paths.
 
-Idempotency and retry tests will be introduced if idempotency and retry handling are implemented in a future phase.
+Idempotency tests verify claim rollback when order creation fails.
 
-## 9. Architectural Principles
+## 9. HTTP Reliability and Observability
+
+### Request Identification
+
+The HTTP middleware generates a request ID for every incoming request. It stores the ID in the request context, returns it in the `X-Request-ID` response header, and makes it available to the logging middleware for request-to-log correlation. The middleware generates its own ID even when the client supplies one.
+
+### Request Logging
+
+The logging middleware records the request ID, HTTP method, URL path, response status code, and duration in milliseconds for each completed request. The logged path excludes the query string.
+
+Responses with status codes of 500 or higher are logged at `ERROR` level. Other completed responses are logged at `INFO` level.
+
+### Health and Readiness
+
+- `GET /health` checks HTTP server liveness independently of PostgreSQL.
+- `GET /ready` checks PostgreSQL connectivity with a two-second timeout and returns `503 Service Unavailable` if the check fails.
+
+### HTTP Server Lifecycle
+
+The application registers its shutdown signal handler before starting the server. It binds the HTTP listener synchronously before starting the serving goroutine, so bind failures such as an address already in use surface immediately.
+
+When shutdown is requested, the server stops accepting new connections and allows active requests to finish within the configured shutdown timeout. If graceful shutdown fails, including when the timeout expires, the application attempts to force-close active connections and returns the shutdown error. It explicitly closes the listener and waits for the serving goroutine to finish.
+
+## 10. Architectural Principles
 
 - Keep responsibilities cohesive and boundaries clear.
 - Prefer simple designs over unnecessary abstractions.
@@ -216,13 +251,13 @@ Idempotency and retry tests will be introduced if idempotency and retry handling
 - Use tests to verify correctness rather than relying on assumptions.
 - Introduce new infrastructure or separate services only when justified.
 
-## 10. Open Design Decisions
+## 11. Open Design Decisions
 
 The following decisions remain open:
 
-- Idempotency-key persistence and request deduplication.
 - Authentication and authorization.
-- Observability and performance targets.
+- Metrics and distributed tracing.
+- Performance targets and measurement strategy.
 - Payment processing and integration.
 - Shipping and delivery management.
 - Inventory deduction and fulfillment workflow.
