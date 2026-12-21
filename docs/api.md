@@ -12,6 +12,24 @@ http://localhost:<configured-port>
 
 The port is controlled by the application configuration.
 
+## Request Identification
+
+The API generates a request ID for each incoming HTTP request and returns it
+in the `X-Request-ID` response header.
+
+**Example response header**
+
+```http
+X-Request-ID: 0123456789abcdef0123456789abcdef
+```
+
+The server generates its own ID using 128 bits of cryptographically secure
+random data and encodes it as a 32-character hexadecimal string. It ignores
+any `X-Request-ID` supplied by the client when generating the ID.
+
+The structured HTTP request log includes the ID so a response can be
+correlated with its corresponding log entry.
+
 ## Health Check
 
 ### `GET /health`
@@ -27,6 +45,38 @@ Checks whether the HTTP server is responding.
 ```text
 OK
 ```
+
+### `GET /ready`
+
+Checks whether the application is ready to serve requests by verifying
+connectivity to PostgreSQL.
+
+The handler uses a two-second timeout for the database connectivity check.
+If the database is unavailable or the check times out, the endpoint
+returns `503 Service Unavailable`.
+
+**Success response**
+
+- Status: `200 OK`
+- Content-Type: plain text
+- Body:
+
+```text
+READY
+```
+
+**Failure response**
+
+- Status: `503 Service Unavailable`
+- Content-Type: plain text
+- Body:
+
+```text
+Service Unavailable
+```
+
+`/health` checks HTTP server liveness independently of PostgreSQL.
+`/ready` checks readiness and depends on PostgreSQL availability.
 
 ## Customer API
 
@@ -672,7 +722,8 @@ The error message is intended for API consumers. Internal error details are not 
 
 The current API supports:
 
-- HTTP health checks
+- HTTP liveness and readiness checks
+- Server-generated request IDs returned through the `X-Request-ID` response header
 - Customer creation and retrieval by ID
 - Product creation and retrieval by ID
 - Inventory retrieval by product ID

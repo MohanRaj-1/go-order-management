@@ -12,10 +12,12 @@ func newRouter(
 	productHandler *httpapi.ProductHandler,
 	inventoryHandler *httpapi.InventoryHandler,
 	orderHandler *httpapi.OrderHandler,
+	db httpapi.DBPinger,
 ) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", healthHandler)
+	mux.HandleFunc("GET /ready", httpapi.NewReadinessHandler(db))
 
 	// Customer routes
 	mux.HandleFunc("POST /customers", customerHandler.CreateCustomer)
