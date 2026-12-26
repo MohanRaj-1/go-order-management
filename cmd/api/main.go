@@ -18,6 +18,7 @@ import (
 	httpapi "github.com/MohanRaj-1/go-order-management/internal/http"
 	"github.com/MohanRaj-1/go-order-management/internal/inventory"
 	"github.com/MohanRaj-1/go-order-management/internal/logger"
+	"github.com/MohanRaj-1/go-order-management/internal/metrics"
 	"github.com/MohanRaj-1/go-order-management/internal/order"
 	"github.com/MohanRaj-1/go-order-management/internal/product"
 	"github.com/joho/godotenv"
@@ -41,6 +42,11 @@ func run() (err error) {
 	}
 
 	appLogger := logger.New(os.Stdout, cfg.LogLevel)
+
+	m, err := metrics.New()
+	if err != nil {
+		return fmt.Errorf("initialize metrics: %w", err)
+	}
 
 	dbCtx, dbCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer dbCancel()
@@ -78,12 +84,16 @@ func run() (err error) {
 		inventoryHandler,
 		orderHandler,
 		db,
+		m,
 	)
 
 	server := &http.Server{
 		Addr: cfg.HTTPAddr,
 		Handler: httpapi.RequestIDMiddleware(
-			httpapi.RequestLoggingMiddleware(appLogger, mux),
+			httpapi.RequestLoggingMiddleware(
+				appLogger,
+				httpapi.MetricsMiddleware(m, mux),
+			),
 		),
 		ReadHeaderTimeout: cfg.HTTPReadHeaderTimeout,
 		ReadTimeout:       cfg.HTTPReadTimeout,
