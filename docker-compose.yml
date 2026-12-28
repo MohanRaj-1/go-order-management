@@ -24,6 +24,8 @@ services:
       GF_SMTP_STARTTLS_POLICY: "MandatoryStartTLS"
     volumes:
       - grafana_data:/var/lib/grafana
+      - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./deploy/grafana/dashboards:/var/lib/grafana/dashboards:ro
     depends_on:
       - prometheus
     restart: unless-stopped
