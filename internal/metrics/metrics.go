@@ -22,10 +22,14 @@ func New() (*Metrics, error) {
 			Name: "http_requests_total",
 			Help: "Total number of completed HTTP requests.",
 		}, []string{"method", "route", "status"}),
-		HTTPRequestDuration: prometheus.NewHistogramVec(prometheus.HistogramOpts{
-			Name: "http_request_duration_seconds",
-			Help: "HTTP request duration in seconds.",
-		}, []string{"method", "route"}),
+		HTTPRequestDuration: prometheus.NewHistogramVec(
+			prometheus.HistogramOpts{
+				Name:    "http_request_duration_seconds",
+				Help:    "HTTP request duration in seconds.",
+				Buckets: prometheus.DefBuckets,
+			},
+			[]string{"method", "route"},
+		),
 		HTTPRequestsInFlight: prometheus.NewGauge(prometheus.GaugeOpts{
 			Name: "http_requests_in_flight",
 			Help: "Number of HTTP requests currently being handled.",
