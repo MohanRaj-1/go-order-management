@@ -62,6 +62,10 @@ func run() (err error) {
 		}
 	}()
 
+	if err := m.RegisterDBStats(db); err != nil {
+		return fmt.Errorf("register database metrics: %w", err)
+	}
+
 	appLogger.Info("Database connection established")
 
 	customerRepository := customer.NewPostgresRepository(db)

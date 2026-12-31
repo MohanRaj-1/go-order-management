@@ -22,6 +22,9 @@ services:
       GF_SMTP_FROM_ADDRESS: "${GRAFANA_SMTP_FROM_ADDRESS}"
       GF_SMTP_FROM_NAME: "Go Order Management"
       GF_SMTP_STARTTLS_POLICY: "MandatoryStartTLS"
+      GRAFANA_ALERT_EMAIL: "${GRAFANA_ALERT_EMAIL}"
+      GF_SECURITY_ADMIN_USER: "${GRAFANA_ADMIN_USER}"
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD}"
     volumes:
       - grafana_data:/var/lib/grafana
       - ./deploy/grafana/provisioning:/etc/grafana/provisioning:ro

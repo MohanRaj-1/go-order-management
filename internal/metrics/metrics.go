@@ -49,3 +49,7 @@ func New() (*Metrics, error) {
 func (m *Metrics) Handler() http.Handler {
 	return promhttp.HandlerFor(m.registry, promhttp.HandlerOpts{})
 }
+
+func (m *Metrics) RegisterDBStats(db DBStatsProvider) error {
+	return m.registry.Register(newDBStatsCollector(db))
+}
