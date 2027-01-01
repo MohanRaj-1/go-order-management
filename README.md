@@ -25,6 +25,9 @@ The initial focus is on correctness, transactional consistency, concurrency, and
 - **Database access:** `database/sql` with the pgx standard-library adapter
 - **API:** HTTP/REST using Go's `net/http`
 - **Logging:** Structured logging with `log/slog`
+- **Metrics:** Prometheus
+- **Monitoring and alerting:** Grafana
+- **Local monitoring infrastructure:** Docker Compose
 - **Testing:** Go testing tools, HTTP test utilities, and PostgreSQL integration tests
 
 Additional technologies will be introduced only when justified by the project's requirements.
@@ -73,6 +76,10 @@ The current implementation includes:
 - Separate liveness (`GET /health`) and database readiness (`GET /ready`) endpoints.
 - Synchronous listener binding and explicit server lifecycle management.
 - Graceful shutdown with timeout-based forced connection closure.
+- Prometheus HTTP metrics for request counts, latency, and in-flight requests.
+- PostgreSQL connection-pool metrics collected through `database/sql` statistics.
+- Grafana dashboard with HTTP and database connection-pool panels.
+- Grafana alerting for elevated HTTP 5xx error rates.
 
 ### Testing and Documentation
 
@@ -80,27 +87,23 @@ The current implementation includes:
 - PostgreSQL integration tests for persistence and transactional behavior.
 - Concurrency tests for inventory reservations and order operations.
 - Failure-path tests for transaction rollback, readiness checks, and server shutdown.
-- Technical documentation covering architecture, configuration, logging, database access, HTTP server behavior, and domain modules.
+- Technical documentation covering architecture, configuration, logging, database access, HTTP server behavior, domain modules, and observability.
 
 The application follows a modular monolith architecture. PostgreSQL provides the transactional boundaries needed to keep related order, inventory, and idempotency operations consistent.
 
 ## Current Development Focus
 
-The current milestone focuses on reliability and observability:
+The current milestone focuses on observability validation, failure-oriented testing, and documentation completion.
 
-- Request identification and structured HTTP request logging.
-- Liveness and database readiness checks.
-- HTTP server lifecycle and shutdown behavior.
-- Failure-oriented testing.
-- Documentation and engineering review.
-
-Future work will explore application metrics, distributed tracing, Redis caching, Kafka-based event processing, gRPC, and deployment infrastructure as their requirements are introduced.
+Future work will explore distributed tracing, Redis caching, Kafka-based event processing, gRPC, and deployment infrastructure as their requirements are introduced.
 
 ## Local Development
 
 For local configuration, copy `.env.example` to `.env` and follow the [local development setup guide](docs/development/local-setup.md#configure-the-environment).
 
 `.env` is ignored by Git. Production and CI environments can supply configuration through environment variables directly.
+
+For running the local Prometheus and Grafana monitoring stack, see the [observability development guide](docs/development/observability.md).
 
 Run the test suite from the repository root:
 
