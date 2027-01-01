@@ -1,0 +1,61 @@
+apiVersion: 1
+groups:
+  - orgId: 1
+    name: go-order-management
+    folder: Go Order Management
+    interval: 1m
+    rules:
+      - uid: fg8omv066qscga
+        title: High HTTP 5xx Error Rate
+        condition: C
+        data:
+          - refId: A
+            relativeTimeRange:
+              from: 600
+              to: 0
+            datasourceUid: prometheus
+            model:
+              editorMode: code
+              expr: '100 * (sum(rate(http_requests_total{status=~"5.."}[5m])) or vector(0)) / clamp_min((sum(rate(http_requests_total[5m])) or vector(0)), 1e-9)'
+              instant: true
+              intervalMs: 1000
+              legendFormat: __auto
+              maxDataPoints: 43200
+              range: false
+              refId: A
+          - refId: C
+            queryType: expression
+            datasourceUid: __expr__
+            model:
+              conditions:
+                - evaluator:
+                    params:
+                      - 5
+                    type: gt
+                  operator:
+                    type: and
+                  query:
+                    params:
+                      - C
+                  reducer:
+                    params: []
+                    type: last
+                  type: query
+              datasource:
+                type: __expr__
+                uid: __expr__
+              expression: A
+              intervalMs: 1000
+              maxDataPoints: 43200
+              refId: C
+              type: threshold
+        noDataState: NoData
+        execErrState: Error
+        for: 1m
+        annotations:
+          description: More than 5% of HTTP requests returned server errors during the last 5 minutes. Investigate the Go API logs and service health.
+          summary: HTTP 5xx error rate is above 5%
+        labels: {}
+        isPaused: false
+        notification_settings:
+          receiver: Go Order Management Alerts

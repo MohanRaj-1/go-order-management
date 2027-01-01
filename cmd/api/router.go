@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	httpapi "github.com/MohanRaj-1/go-order-management/internal/http"
+	"github.com/MohanRaj-1/go-order-management/internal/metrics"
 )
 
 func newRouter(
@@ -13,11 +14,13 @@ func newRouter(
 	inventoryHandler *httpapi.InventoryHandler,
 	orderHandler *httpapi.OrderHandler,
 	db httpapi.DBPinger,
+	m *metrics.Metrics,
 ) *http.ServeMux {
 	mux := http.NewServeMux()
 
 	mux.HandleFunc("GET /health", healthHandler)
 	mux.HandleFunc("GET /ready", httpapi.NewReadinessHandler(db))
+	mux.Handle("GET /metrics", m.Handler())
 
 	// Customer routes
 	mux.HandleFunc("POST /customers", customerHandler.CreateCustomer)

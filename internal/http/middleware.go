@@ -17,6 +17,10 @@ type statusRecorder struct {
 	wroteHeader bool
 }
 
+func (sr *statusRecorder) Unwrap() http.ResponseWriter {
+	return sr.ResponseWriter
+}
+
 // RequestIDFromContext returns the request ID associated with the request.
 func RequestIDFromContext(ctx context.Context) (string, bool) {
 	requestID, ok := ctx.Value(requestIDContextKey{}).(string)
