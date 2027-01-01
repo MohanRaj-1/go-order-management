@@ -49,12 +49,21 @@ func TestRequestLoggingMiddleware(t *testing.T) {
 				Level     string `json:"level"`
 				Status    int    `json:"status"`
 				RequestID string `json:"request_id"`
+				Method    string `json:"method"`
+				Path      string `json:"path"`
 			}
 			if err := json.Unmarshal(logs.Bytes(), &entry); err != nil {
 				t.Fatalf("decode request log: %v", err)
 			}
 			if entry.Level != tt.level.String() || entry.Status != tt.status {
 				t.Errorf("log level and status = %s %d, want %s %d", entry.Level, entry.Status, tt.level, tt.status)
+			}
+			if entry.Method != http.MethodGet {
+				t.Errorf("log method = %q, want %q", entry.Method, http.MethodGet)
+			}
+
+			if entry.Path != "/" {
+				t.Errorf("log path = %q, want %q", entry.Path, "/")
 			}
 			response := recorder.Result()
 			if response.StatusCode != tt.status {
