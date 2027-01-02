@@ -172,6 +172,12 @@ func (h *OrderHandler) CreateOrder(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if result == nil || result.Order == nil {
+		writeJSON(w, http.StatusInternalServerError,
+			errorResponse{Error: http.StatusText(http.StatusInternalServerError)})
+		return
+	}
+
 	status := http.StatusCreated
 	if result.Replayed {
 		status = http.StatusOK
@@ -192,6 +198,12 @@ func (h *OrderHandler) GetOrder(w http.ResponseWriter, r *http.Request) {
 	result, err := h.service.GetOrder(r.Context(), orderID)
 	if err != nil {
 		writeOrderError(w, err)
+		return
+	}
+
+	if result == nil {
+		writeJSON(w, http.StatusInternalServerError,
+			errorResponse{Error: http.StatusText(http.StatusInternalServerError)})
 		return
 	}
 

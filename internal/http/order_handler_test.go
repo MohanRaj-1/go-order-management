@@ -760,3 +760,126 @@ func TestOrderHandler_CreateOrder_EmptyResponseItems(t *testing.T) {
 		t.Errorf("items JSON = %q, want []", got.Items)
 	}
 }
+
+func TestOrderHandler_CreateOrder_NilResult(t *testing.T) {
+	service := &fakeOrderService{
+		createResult: nil,
+		createErr:    nil,
+	}
+	handler := NewOrderHandler(service)
+
+	const body = `{"customer_id":42,"items":[{"product_id":101,"quantity":2}]}`
+	req := httptest.NewRequest(http.MethodPost, "/orders", strings.NewReader(body))
+	req.Header.Set("Idempotency-Key", "nil-result-test-001")
+	rec := httptest.NewRecorder()
+
+	handler.CreateOrder(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d; body: %s",
+			rec.Code, http.StatusInternalServerError, rec.Body.String())
+	}
+
+	if got := rec.Header().Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+
+	var got errorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+
+	if got.Error != http.StatusText(http.StatusInternalServerError) {
+		t.Errorf("error = %q, want %q",
+			got.Error, http.StatusText(http.StatusInternalServerError))
+	}
+
+	if service.createCalls != 1 {
+		t.Errorf("CreateOrder calls = %d, want 1", service.createCalls)
+	}
+}
+
+func TestOrderHandler_GetOrder_NilResult(t *testing.T) {
+	service := &fakeOrderService{
+		createdOrder: nil,
+		getOrderErr:  nil,
+	}
+	handler := NewOrderHandler(service)
+
+	req := httptest.NewRequest(http.MethodGet, "/orders/501", nil)
+	req.SetPathValue("id", "501")
+	rec := httptest.NewRecorder()
+
+	handler.GetOrder(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d; body: %s",
+			rec.Code, http.StatusInternalServerError, rec.Body.String())
+	}
+
+	if got := rec.Header().Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+
+	var got errorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+
+	if got.Error != http.StatusText(http.StatusInternalServerError) {
+		t.Errorf("error = %q, want %q",
+			got.Error, http.StatusText(http.StatusInternalServerError))
+	}
+
+	if service.getOrderCalls != 1 {
+		t.Errorf("GetOrder calls = %d, want 1", service.getOrderCalls)
+	}
+}
+
+func TestOrderHandler_CreateOrder_NilOrder(t *testing.T) {
+	service := &fakeOrderService{
+		createResult: &order.CreateOrderResult{
+			Order:    nil,
+			Replayed: false,
+		},
+		createErr: nil,
+	}
+	handler := NewOrderHandler(service)
+
+	body := `{
+        "customer_id": 1,
+        "items": [
+            {"product_id": 1, "quantity": 2}
+        ]
+    }`
+
+	req := httptest.NewRequest(http.MethodPost, "/orders", strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Idempotency-Key", "nil-order-test-001")
+	rec := httptest.NewRecorder()
+
+	handler.CreateOrder(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d; body: %s",
+			rec.Code, http.StatusInternalServerError, rec.Body.String())
+	}
+
+	if got := rec.Header().Get("Content-Type"); got != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", got)
+	}
+
+	var got errorResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode error response: %v", err)
+	}
+
+	if got.Error != http.StatusText(http.StatusInternalServerError) {
+		t.Errorf("error = %q, want %q",
+			got.Error, http.StatusText(http.StatusInternalServerError))
+	}
+
+	if service.createCalls != 1 {
+		t.Errorf("CreateOrder calls = %d, want 1", service.createCalls)
+	}
+}
