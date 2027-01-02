@@ -134,6 +134,12 @@ func (h *ProductHandler) GetProductByID(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	if found == nil {
+		writeJSON(w, http.StatusInternalServerError,
+			errorResponse{Error: "internal server error"})
+		return
+	}
+
 	writeJSON(w, http.StatusOK, toProductResponse(found))
 }
 
