@@ -738,3 +738,36 @@ func TestProductHandler_CreateProduct_NegativePrice(t *testing.T) {
 			service.createCalls)
 	}
 }
+
+func TestProductHandler_GetProductByID_WrappedNotFound(t *testing.T) {
+	service := &fakeProductService{
+		getErr: fmt.Errorf("get product: %w", product.ErrNotFound),
+	}
+	handler := NewProductHandler(service)
+
+	req := httptest.NewRequest(http.MethodGet, "/products/999", nil)
+	req.SetPathValue("id", "999")
+	rec := httptest.NewRecorder()
+
+	handler.GetProductByID(rec, req)
+
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("expected status %d, got %d; body: %s",
+			http.StatusNotFound, rec.Code, rec.Body.String())
+	}
+
+	var got errorResponse
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if got.Error != "product not found" {
+		t.Errorf("expected error %q, got %q",
+			"product not found", got.Error)
+	}
+
+	if service.getCalls != 1 {
+		t.Errorf("expected service to be called once, got %d",
+			service.getCalls)
+	}
+}
