@@ -29,10 +29,11 @@ type fakeOrderService struct {
 	gotItems          []order.OrderItemInput
 	gotIdempotencyKey string
 
-	createdOrder  *order.Order
-	getOrderCalls int
-	getOrderID    int64
-	getOrderErr   error
+	createdOrder    *order.Order
+	getOrderCalls   int
+	getOrderContext context.Context
+	getOrderID      int64
+	getOrderErr     error
 
 	updateOrderCalls   int
 	updateOrderContext context.Context
@@ -69,6 +70,7 @@ func (f *fakeOrderService) CreateOrder(
 
 func (f *fakeOrderService) GetOrder(ctx context.Context, orderID int64) (*order.Order, error) {
 	f.getOrderCalls++
+	f.getOrderContext = ctx
 	f.getOrderID = orderID
 
 	return f.createdOrder, f.getOrderErr
@@ -334,10 +336,16 @@ func TestOrderHandler_GetOrder(t *testing.T) {
 			handler := NewOrderHandler(service)
 			mux := http.NewServeMux()
 			mux.HandleFunc("GET /orders/{id}", handler.GetOrder)
-			req := httptest.NewRequest(http.MethodGet, "/orders/"+tt.pathID, nil)
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			req := httptest.NewRequest(http.MethodGet, "/orders/"+tt.pathID, nil).WithContext(ctx)
 			rec := httptest.NewRecorder()
 
 			mux.ServeHTTP(rec, req)
+
+			if tt.wantID > 0 && service.getOrderContext != req.Context() {
+				t.Error("GetOrder did not receive the request context")
+			}
 
 			wantCalls := 0
 			if tt.wantID > 0 {
