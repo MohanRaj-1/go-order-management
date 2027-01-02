@@ -159,6 +159,7 @@ func TestProductHandler_GetProductByID_InvalidID(t *testing.T) {
 		{name: "non-numeric ID", id: "abc"},
 		{name: "zero ID", id: "0"},
 		{name: "negative ID", id: "-5"},
+		{name: "integer overflow ID", id: "9223372036854775808"},
 	}
 
 	for _, tt := range tests {
@@ -184,6 +185,34 @@ func TestProductHandler_GetProductByID_InvalidID(t *testing.T) {
 					service.getCalls)
 			}
 		})
+	}
+}
+
+func TestProductHandler_GetProductByID_NilResult(t *testing.T) {
+	service := &fakeProductService{}
+	handler := NewProductHandler(service)
+
+	req := httptest.NewRequest(http.MethodGet, "/products/42", nil)
+	req.SetPathValue("id", "42")
+	rec := httptest.NewRecorder()
+
+	handler.GetProductByID(rec, req)
+
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("expected status %d, got %d; body: %s",
+			http.StatusInternalServerError, rec.Code, rec.Body.String())
+	}
+
+	var got errorResponse
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+	if got.Error != "internal server error" {
+		t.Errorf("expected internal server error, got %q", got.Error)
+	}
+
+	if service.getCalls != 1 {
+		t.Errorf("expected service to be called once, got %d", service.getCalls)
 	}
 }
 
