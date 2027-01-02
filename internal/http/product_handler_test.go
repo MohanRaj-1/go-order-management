@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -288,6 +289,20 @@ func TestProductHandler_CreateProduct_Success(t *testing.T) {
 			service.gotDescription,
 			service.gotPrice,
 		)
+	}
+}
+
+func TestProductHandler_CreateProduct_DuplicateSKU(t *testing.T) {
+	handler := NewProductHandler(&fakeProductService{
+		createErr: fmt.Errorf("create product: %w", product.ErrDuplicateSKU),
+	})
+	req := httptest.NewRequest(http.MethodPost, "/products",
+		strings.NewReader(`{"sku":"LAPTOP-001","name":"Laptop","price":7500000}`))
+	rec := httptest.NewRecorder()
+	handler.CreateProduct(rec, req)
+
+	if rec.Code != http.StatusConflict || rec.Body.String() != "product SKU already exists\n" {
+		t.Fatalf("expected 409 with duplicate SKU message, got %d %q", rec.Code, rec.Body.String())
 	}
 }
 

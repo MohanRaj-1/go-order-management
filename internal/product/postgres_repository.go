@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/MohanRaj-1/go-order-management/internal/database"
+	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -49,13 +50,23 @@ func (r *PostgresRepository) Create(ctx context.Context, product *Product) error
 		product.Status,
 	).Scan(&id, &createdAt, &updatedAt)
 	if err != nil {
-		return fmt.Errorf("create product with SKU %q: %w", product.SKU, err)
+		return fmt.Errorf("create product with SKU %q: %w", product.SKU, classifyProductCreateError(err))
 	}
 
 	product.ID = id
 	product.CreatedAt = createdAt
 	product.UpdatedAt = updatedAt
 	return nil
+}
+
+func classifyProductCreateError(err error) error {
+	var pgErr *pgconn.PgError
+	if errors.As(err, &pgErr) &&
+		pgErr.Code == "23505" &&
+		pgErr.ConstraintName == "products_sku_lower_uidx" {
+		return ErrDuplicateSKU
+	}
+	return err
 }
 
 func (r *PostgresRepository) GetByID(ctx context.Context, id int64) (*Product, error) {
