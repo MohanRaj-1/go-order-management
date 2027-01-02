@@ -222,3 +222,17 @@ func TestTransactionManager_WithinTransaction_RollsBackOnPanic(t *testing.T) {
 		t.Fatalf("expected 0 customers after panic, got %d", count)
 	}
 }
+
+func TestTransactionManager_WithinTransaction_NilCallback(t *testing.T) {
+	manager := NewTransactionManager(nil)
+
+	err := manager.WithinTransaction(context.Background(), nil)
+
+	if err == nil {
+		t.Fatal("expected an error for nil transaction callback")
+	}
+
+	if err.Error() != "transaction callback cannot be nil" {
+		t.Fatalf("unexpected error: %v", err)
+	}
+}
