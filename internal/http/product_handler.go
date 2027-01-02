@@ -111,6 +111,12 @@ func (h *ProductHandler) CreateProduct(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if created == nil {
+		writeJSON(w, http.StatusInternalServerError,
+			errorResponse{Error: "internal server error"})
+		return
+	}
+
 	writeJSON(w, http.StatusCreated, toProductResponse(created))
 }
 
