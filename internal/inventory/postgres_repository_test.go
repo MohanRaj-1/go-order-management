@@ -1087,3 +1087,281 @@ func TestPostgresRepository_Reserve_HighConcurrency(t *testing.T) {
 		t.Errorf("available quantity = %d, want 0", got.AvailableQuantity())
 	}
 }
+
+func TestPostgresRepository_AdjustPhysicalQuantity_ConcurrentRequests(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin transaction: %v", err)
+	}
+
+	productID := createTestProduct(t, ctx, tx)
+	setupRepo := NewPostgresRepository(tx)
+
+	if err := setupRepo.Create(ctx, productID); err != nil {
+		tx.Rollback()
+		t.Fatalf("create inventory: %v", err)
+	}
+
+	if err := setupRepo.AdjustPhysicalQuantity(ctx, productID, 100); err != nil {
+		tx.Rollback()
+		t.Fatalf("set initial physical quantity: %v", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit setup transaction: %v", err)
+	}
+	cleanupCommittedInventory(t, db, productID)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+
+	adjust := func() {
+		<-start
+
+		repo := NewPostgresRepository(db)
+		results <- repo.AdjustPhysicalQuantity(ctx, productID, 10)
+	}
+
+	go adjust()
+	go adjust()
+
+	close(start)
+
+	for i := 0; i < 2; i++ {
+		if err := <-results; err != nil {
+			t.Errorf("concurrent adjustment failed: %v", err)
+		}
+	}
+
+	got, err := NewPostgresRepository(db).GetByProductID(ctx, productID)
+	if err != nil {
+		t.Fatalf("get inventory: %v", err)
+	}
+
+	if got.PhysicalQuantity != 120 {
+		t.Errorf("physical quantity = %d, want 120", got.PhysicalQuantity)
+	}
+
+	if got.ReservedQuantity != 0 {
+		t.Errorf("reserved quantity = %d, want 0", got.ReservedQuantity)
+	}
+}
+
+func TestPostgresRepository_Release_ConcurrentRequests(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin transaction: %v", err)
+	}
+
+	productID := createTestProduct(t, ctx, tx)
+	setupRepo := NewPostgresRepository(tx)
+
+	if err := setupRepo.Create(ctx, productID); err != nil {
+		tx.Rollback()
+		t.Fatalf("create inventory: %v", err)
+	}
+
+	if err := setupRepo.AdjustPhysicalQuantity(ctx, productID, 100); err != nil {
+		tx.Rollback()
+		t.Fatalf("adjust physical quantity: %v", err)
+	}
+
+	if err := setupRepo.Reserve(ctx, productID, 10); err != nil {
+		tx.Rollback()
+		t.Fatalf("reserve initial stock: %v", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit setup transaction: %v", err)
+	}
+	cleanupCommittedInventory(t, db, productID)
+
+	start := make(chan struct{})
+	results := make(chan error, 2)
+
+	release := func() {
+		<-start
+
+		repo := NewPostgresRepository(db)
+		results <- repo.Release(ctx, productID, 7)
+	}
+
+	go release()
+	go release()
+
+	close(start)
+
+	var successCount int
+	var failureCount int
+
+	for i := 0; i < 2; i++ {
+		err := <-results
+
+		if err == nil {
+			successCount++
+			continue
+		}
+
+		if errors.Is(err, ErrInsufficientReservedStock) {
+			failureCount++
+			continue
+		}
+
+		t.Fatalf("unexpected release error: %v", err)
+	}
+
+	if successCount != 1 {
+		t.Errorf("successful releases = %d, want 1", successCount)
+	}
+
+	if failureCount != 1 {
+		t.Errorf("failed releases = %d, want 1", failureCount)
+	}
+
+	got, err := NewPostgresRepository(db).GetByProductID(ctx, productID)
+	if err != nil {
+		t.Fatalf("get inventory: %v", err)
+	}
+
+	if got.PhysicalQuantity != 100 {
+		t.Errorf("physical quantity = %d, want 100", got.PhysicalQuantity)
+	}
+
+	if got.ReservedQuantity != 3 {
+		t.Errorf("reserved quantity = %d, want 3", got.ReservedQuantity)
+	}
+
+	if got.AvailableQuantity() != 97 {
+		t.Errorf("available quantity = %d, want 97", got.AvailableQuantity())
+	}
+}
+
+func TestPostgresRepository_ReserveAndAdjustPhysicalQuantity_ConcurrentRequests(t *testing.T) {
+	db := newTestDB(t)
+	ctx := context.Background()
+
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		t.Fatalf("begin transaction: %v", err)
+	}
+
+	productID := createTestProduct(t, ctx, tx)
+	setupRepo := NewPostgresRepository(tx)
+
+	if err := setupRepo.Create(ctx, productID); err != nil {
+		tx.Rollback()
+		t.Fatalf("create inventory: %v", err)
+	}
+
+	if err := setupRepo.AdjustPhysicalQuantity(ctx, productID, 10); err != nil {
+		tx.Rollback()
+		t.Fatalf("set initial physical quantity: %v", err)
+	}
+
+	if err := tx.Commit(); err != nil {
+		t.Fatalf("commit setup transaction: %v", err)
+	}
+	cleanupCommittedInventory(t, db, productID)
+
+	type operationResult struct {
+		operation string
+		err       error
+	}
+
+	start := make(chan struct{})
+	results := make(chan operationResult, 2)
+
+	go func() {
+		<-start
+		repo := NewPostgresRepository(db)
+		results <- operationResult{
+			operation: "reserve",
+			err:       repo.Reserve(ctx, productID, 7),
+		}
+	}()
+
+	go func() {
+		<-start
+		repo := NewPostgresRepository(db)
+		results <- operationResult{
+			operation: "adjust",
+			err:       repo.AdjustPhysicalQuantity(ctx, productID, -5),
+		}
+	}()
+
+	close(start)
+
+	var reserveErr, adjustErr error
+
+	for i := 0; i < 2; i++ {
+		result := <-results
+
+		switch result.operation {
+		case "reserve":
+			reserveErr = result.err
+		case "adjust":
+			adjustErr = result.err
+		default:
+			t.Fatalf("unknown operation: %q", result.operation)
+		}
+	}
+
+	if reserveErr != nil && !errors.Is(reserveErr, ErrInsufficientStock) {
+		t.Fatalf("unexpected reservation error: %v", reserveErr)
+	}
+
+	if adjustErr != nil && !errors.Is(adjustErr, ErrInsufficientPhysicalStock) {
+		t.Fatalf("unexpected adjustment error: %v", adjustErr)
+	}
+
+	if (reserveErr == nil) == (adjustErr == nil) {
+		t.Fatalf(
+			"expected exactly one operation to succeed; reserve error = %v, adjustment error = %v",
+			reserveErr,
+			adjustErr,
+		)
+	}
+
+	got, err := NewPostgresRepository(db).GetByProductID(ctx, productID)
+	if err != nil {
+		t.Fatalf("get inventory: %v", err)
+	}
+
+	if got.ReservedQuantity > got.PhysicalQuantity {
+		t.Errorf(
+			"reserved quantity %d exceeds physical quantity %d",
+			got.ReservedQuantity,
+			got.PhysicalQuantity,
+		)
+	}
+
+	if got.AvailableQuantity() < 0 {
+		t.Errorf("available quantity = %d, want non-negative", got.AvailableQuantity())
+	}
+
+	if reserveErr == nil {
+		if got.PhysicalQuantity != 10 || got.ReservedQuantity != 7 {
+			t.Errorf(
+				"inventory = physical %d, reserved %d; want 10 and 7",
+				got.PhysicalQuantity,
+				got.ReservedQuantity,
+			)
+		}
+	}
+
+	if adjustErr == nil {
+		if got.PhysicalQuantity != 5 || got.ReservedQuantity != 0 {
+			t.Errorf(
+				"inventory = physical %d, reserved %d; want 5 and 0",
+				got.PhysicalQuantity,
+				got.ReservedQuantity,
+			)
+		}
+	}
+}
