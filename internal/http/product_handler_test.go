@@ -301,8 +301,22 @@ func TestProductHandler_CreateProduct_DuplicateSKU(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.CreateProduct(rec, req)
 
-	if rec.Code != http.StatusConflict || rec.Body.String() != "product SKU already exists\n" {
-		t.Fatalf("expected 409 with duplicate SKU message, got %d %q", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("expected status %d, got %d",
+			http.StatusConflict, rec.Code)
+	}
+
+	if contentType := rec.Header().Get("Content-Type"); contentType != "application/json" {
+		t.Errorf("expected application/json, got %q", contentType)
+	}
+
+	var got errorResponse
+	if err := json.NewDecoder(rec.Body).Decode(&got); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	if got.Error != "product SKU already exists" {
+		t.Errorf("expected duplicate SKU message, got %q", got.Error)
 	}
 }
 

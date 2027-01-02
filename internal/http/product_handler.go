@@ -134,7 +134,8 @@ func (h *ProductHandler) GetProductByID(w http.ResponseWriter, r *http.Request) 
 func writeProductError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, product.ErrDuplicateSKU):
-		http.Error(w, "product SKU already exists", http.StatusConflict)
+		writeJSON(w, http.StatusConflict,
+			errorResponse{Error: "product SKU already exists"})
 
 	case errors.Is(err, product.ErrInvalidSKU):
 		writeJSON(w, http.StatusBadRequest,
