@@ -346,6 +346,11 @@ func TestProductHandler_CreateProduct_ServiceErrors(t *testing.T) {
 			wantError:  "invalid product price",
 		},
 		{
+			name:       "nil product without service error",
+			wantStatus: http.StatusInternalServerError,
+			wantError:  "internal server error",
+		},
+		{
 			name:       "internal error",
 			serviceErr: errors.New("database connection failed"),
 			wantStatus: http.StatusInternalServerError,
@@ -551,6 +556,156 @@ func TestProductHandler_CreateProduct_EmptyBody(t *testing.T) {
 
 	if service.createCalls != 0 {
 		t.Errorf("service should not be called, got %d calls",
+			service.createCalls)
+	}
+}
+
+func TestProductHandler_CreateProduct_OptionalDescription(t *testing.T) {
+	expectedProduct := newTestProduct()
+	expectedProduct.Description = ""
+
+	service := &fakeProductService{
+		createdProduct: expectedProduct,
+	}
+	handler := NewProductHandler(service)
+
+	body := `{
+		"sku": "LAPTOP-001",
+		"name": "Laptop",
+		"price": 7500000
+	}`
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/products",
+		strings.NewReader(body),
+	)
+	rec := httptest.NewRecorder()
+
+	handler.CreateProduct(rec, req)
+
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("expected status %d, got %d; body: %s",
+			http.StatusCreated, rec.Code, rec.Body.String())
+	}
+
+	if service.createCalls != 1 {
+		t.Fatalf("expected service to be called once, got %d",
+			service.createCalls)
+	}
+
+	if service.gotDescription != "" {
+		t.Errorf("expected empty description, got %q",
+			service.gotDescription)
+	}
+}
+
+func TestProductHandler_CreateProduct_NullJSON(t *testing.T) {
+	service := &fakeProductService{createErr: product.ErrInvalidSKU}
+	handler := NewProductHandler(service)
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/products",
+		strings.NewReader("null"),
+	)
+	rec := httptest.NewRecorder()
+
+	handler.CreateProduct(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d; body: %s",
+			http.StatusBadRequest, rec.Code, rec.Body.String())
+	}
+
+	if service.createCalls != 1 {
+		t.Errorf("expected service to be called once, got %d",
+			service.createCalls)
+	}
+}
+
+func TestProductHandler_CreateProduct_EmptyObject(t *testing.T) {
+	service := &fakeProductService{createErr: product.ErrInvalidSKU}
+	handler := NewProductHandler(service)
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/products",
+		strings.NewReader("{}"),
+	)
+	rec := httptest.NewRecorder()
+
+	handler.CreateProduct(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d; body: %s",
+			http.StatusBadRequest, rec.Code, rec.Body.String())
+	}
+
+	if service.createCalls != 1 {
+		t.Errorf("expected service to be called once, got %d",
+			service.createCalls)
+	}
+}
+
+func TestProductHandler_CreateProduct_PriceAsString(t *testing.T) {
+	service := &fakeProductService{}
+	handler := NewProductHandler(service)
+
+	body := `{
+		"sku": "LAPTOP-001",
+		"name": "Laptop",
+		"price": "7500000"
+	}`
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/products",
+		strings.NewReader(body),
+	)
+	rec := httptest.NewRecorder()
+
+	handler.CreateProduct(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d; body: %s",
+			http.StatusBadRequest, rec.Code, rec.Body.String())
+	}
+
+	if service.createCalls != 0 {
+		t.Errorf("expected service not to be called, got %d calls",
+			service.createCalls)
+	}
+}
+
+func TestProductHandler_CreateProduct_NegativePrice(t *testing.T) {
+	service := &fakeProductService{
+		createErr: product.ErrInvalidPrice,
+	}
+	handler := NewProductHandler(service)
+
+	body := `{
+		"sku": "LAPTOP-001",
+		"name": "Laptop",
+		"price": -100
+	}`
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/products",
+		strings.NewReader(body),
+	)
+	rec := httptest.NewRecorder()
+
+	handler.CreateProduct(rec, req)
+
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("expected status %d, got %d; body: %s",
+			http.StatusBadRequest, rec.Code, rec.Body.String())
+	}
+
+	if service.createCalls != 1 {
+		t.Errorf("expected service to be called once, got %d",
 			service.createCalls)
 	}
 }
